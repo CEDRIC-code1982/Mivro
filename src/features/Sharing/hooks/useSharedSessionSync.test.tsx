@@ -87,6 +87,7 @@ const resetSharedStore = () => {
     members: [],
     status: 'idle',
     errorCode: null,
+    isEnding: false,
   });
 };
 
@@ -294,6 +295,142 @@ describe('useSharedSessionSync', () => {
       expect(clearSpy).toHaveBeenCalledTimes(1);
       expect(resetSpy).not.toHaveBeenCalled();
       expect(onEndedRemotely).not.toHaveBeenCalled();
+    });
+
+    // ─── Owner ending the session (isEnding flag, latency compensation) ─
+    describe('owner ending the session (isEnding)', () => {
+      it('owner with isEnding set: ignores the null event (no clearShared, no reset, no callback)', () => {
+        useSharedSessionStore.setState({
+          isShared: true,
+          isOwner: true,
+          sessionId: SESSION_ID,
+          members: [makeMember('a')],
+          status: 'synced',
+          isEnding: true,
+        });
+        const clearSpy = jest.spyOn(useSharedSessionStore.getState(), 'clearShared');
+        const resetSpy = jest.spyOn(useSessionStore.getState(), 'resetSession');
+        const onEndedRemotely = jest.fn();
+        renderHook(() => useSharedSessionSync({ onEndedRemotely }));
+
+        act(() => {
+          capturedHandler?.(null);
+        });
+
+        expect(clearSpy).not.toHaveBeenCalled();
+        expect(resetSpy).not.toHaveBeenCalled();
+        expect(onEndedRemotely).not.toHaveBeenCalled();
+        const shared = useSharedSessionStore.getState();
+        expect(shared.isShared).toBe(true);
+        expect(shared.sessionId).toBe(SESSION_ID);
+        expect(shared.members.map((m) => m.memberId)).toEqual(['a']);
+        // Still subscribed: a server refusal sends the restored data back to this listener.
+        expect(unsubscribe).not.toHaveBeenCalled();
+      });
+
+      it('owner with isEnding set: applies the data restored after a server refusal', () => {
+        useSharedSessionStore.setState({
+          isShared: true,
+          isOwner: true,
+          sessionId: SESSION_ID,
+          isEnding: true,
+        });
+        const syncSpy = jest.spyOn(useSharedSessionStore.getState(), 'syncFromRemote');
+        renderHook(() => useSharedSessionSync());
+
+        act(() => {
+          capturedHandler?.(null);
+        });
+        act(() => {
+          capturedHandler?.(makeShared());
+        });
+
+        expect(syncSpy).toHaveBeenCalledTimes(1);
+        expect(useSharedSessionStore.getState().members.map((m) => m.memberId)).toEqual(['a', 'b']);
+        expect(useSessionStore.getState().session).not.toBeNull();
+      });
+
+      it('owner without the flag: purges the shared state as before', () => {
+        useSharedSessionStore.setState({
+          isShared: true,
+          isOwner: true,
+          sessionId: SESSION_ID,
+          isEnding: false,
+        });
+        const clearSpy = jest.spyOn(useSharedSessionStore.getState(), 'clearShared');
+        const resetSpy = jest.spyOn(useSessionStore.getState(), 'resetSession');
+        renderHook(() => useSharedSessionSync());
+
+        act(() => {
+          capturedHandler?.(null);
+        });
+
+        expect(clearSpy).toHaveBeenCalledTimes(1);
+        expect(resetSpy).not.toHaveBeenCalled();
+        expect(useSharedSessionStore.getState().isShared).toBe(false);
+      });
+
+      it('member: the flag changes nothing (clearShared, reset, then callback)', () => {
+        useSharedSessionStore.setState({
+          isShared: true,
+          isOwner: false,
+          sessionId: SESSION_ID,
+          isEnding: true,
+        });
+        const clearSpy = jest.spyOn(useSharedSessionStore.getState(), 'clearShared');
+        const resetSpy = jest.spyOn(useSessionStore.getState(), 'resetSession');
+        const onEndedRemotely = jest.fn();
+        renderHook(() => useSharedSessionSync({ onEndedRemotely }));
+
+        act(() => {
+          capturedHandler?.(null);
+        });
+
+        expect(clearSpy).toHaveBeenCalledTimes(1);
+        expect(resetSpy).toHaveBeenCalledTimes(1);
+        expect(onEndedRemotely).toHaveBeenCalledTimes(1);
+        expect(useSharedSessionStore.getState().isShared).toBe(false);
+      });
+
+      it('reads the flag when the event arrives: a flag set after subscribing is honoured', () => {
+        useSharedSessionStore.setState({ isShared: true, isOwner: true, sessionId: SESSION_ID });
+        const clearSpy = jest.spyOn(useSharedSessionStore.getState(), 'clearShared');
+        renderHook(() => useSharedSessionSync());
+        expect(mockSubscribe).toHaveBeenCalledTimes(1);
+
+        act(() => {
+          useSharedSessionStore.getState().setEnding(true);
+        });
+        act(() => {
+          capturedHandler?.(null);
+        });
+
+        // Setting the flag does not re-subscribe, and the event is still ignored.
+        expect(mockSubscribe).toHaveBeenCalledTimes(1);
+        expect(clearSpy).not.toHaveBeenCalled();
+        expect(useSharedSessionStore.getState().isShared).toBe(true);
+      });
+
+      it('reads the flag when the event arrives: a flag cleared after a failure lets the purge through', () => {
+        useSharedSessionStore.setState({
+          isShared: true,
+          isOwner: true,
+          sessionId: SESSION_ID,
+          isEnding: true,
+        });
+        const clearSpy = jest.spyOn(useSharedSessionStore.getState(), 'clearShared');
+        renderHook(() => useSharedSessionSync());
+
+        act(() => {
+          useSharedSessionStore.getState().setEnding(false);
+        });
+        act(() => {
+          capturedHandler?.(null);
+        });
+
+        expect(clearSpy).toHaveBeenCalledTimes(1);
+        expect(useSharedSessionStore.getState().isShared).toBe(false);
+      });
     });
 
     it('reads the role when it subscribes, not when the removal arrives', () => {

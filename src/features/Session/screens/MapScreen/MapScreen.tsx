@@ -5,6 +5,9 @@
  *              Shows the computed session with participant markers, the midpoint and the zone
  *              circle. Offers an alternative list view for accessibility (A11Y-006), and the
  *              real-time tracking errors under the summary.
+ *              [ADDED] The owner of a shared session can end it ("End session", confirmed by a
+ *              native alert); a failure is shown under the summary and the session is kept, so
+ *              the owner can try again.
  *
  * @module features/Session/screens/MapScreen/MapScreen
  */
@@ -17,6 +20,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'; // [MO
 import { useTranslation } from 'react-i18next';
 import {
   AccessibilityInfo,
+  ActivityIndicator,
   Alert,
   Modal,
   Platform,
@@ -63,7 +67,17 @@ const MapScreen: React.FC = () => {
   const currentUser = useAuthUser();
   const { start, stop } = useRealtimeTracking();
   // [ADDED] F5 — collaborative sharing (deep link + native share sheet)
-  const { share: shareSession, isBusy: isSharing } = useSessionShare();
+  // [MODIFIED] "Fin de session côté propriétaire": endSession / isEnding / endErrorCode added.
+  const {
+    share: shareSession,
+    isBusy: isSharing,
+    endSession,
+    isEnding,
+    endErrorCode,
+  } = useSessionShare();
+  // [ADDED] "End session" is offered to the owner of a shared session only (boolean selector:
+  // stable value for Zustand v5).
+  const canEndSession = useSharedSessionStore((s) => s.isShared && s.isOwner);
 
   // [ADDED] F5 — LIVE sync: while the session is shared, subscribe to the roster and to the
   // midpoint recomputed live (the hook unsubscribes on unmount). Inert if the session is not
@@ -102,6 +116,42 @@ const MapScreen: React.FC = () => {
         Alert.alert(t('share:errors.title'), t('share:errors.unknown'));
       });
   }, [shareSession, t]);
+  // [ADDED] "Fin de session côté propriétaire": native confirmation first. On "End", the owner's
+  // real-time tracking is stopped BEFORE the remote deletion, so that no position is published to
+  // a session being deleted; then endSession awaits the deletion. A failure is read from
+  // endErrorCode and shown under the summary.
+  const handleEndSession = useCallback(() => {
+    Alert.alert(t('share:end.confirmTitle'), t('share:end.confirmMessage'), [
+      { text: t('common:actions.cancel'), style: 'cancel' },
+      {
+        text: t('share:end.confirm'),
+        style: 'destructive',
+        onPress: () => {
+          stop();
+          // endSession handles its own errors (endErrorCode) and never rejects; the .catch is a
+          // defensive safety net.
+          endSession().catch(() => undefined);
+        },
+      },
+    ]);
+  }, [endSession, stop, t]);
+
+  // endErrorCode lives in the shared store (useSharedSessionStore): clearShared (session gone) and
+  // setShared (shared again, even under the same id) clear it, so no "try again" message is left
+  // without its button.
+  const endErrorMessage =
+    endErrorCode === null
+      ? null
+      : t(`share:end.errors.${endErrorCode}`, { defaultValue: t('share:end.errors.unknown') });
+
+  // [ADDED] Same as the real-time error below: VoiceOver ignores the live region, so the end
+  // failure is announced on iOS.
+  useEffect(() => {
+    if (endErrorMessage !== null && Platform.OS === 'ios') {
+      AccessibilityInfo.announceForAccessibility(endErrorMessage);
+    }
+  }, [endErrorMessage]);
+
   // [FIXED] Zustand v5 (useSyncExternalStore + Object.is): a selector returning
   // Object.values(...) creates a NEW array reference on every render → snapshot always
   // "different" → infinite render loop ("Maximum update depth exceeded"). Select the map (stable
@@ -282,6 +332,19 @@ const MapScreen: React.FC = () => {
             </Text>
           )}
 
+          {/* [ADDED] End session failure (ERR-003): the session is kept, the owner can retry */}
+          {endErrorMessage !== null && (
+            <Text
+              variant="small"
+              color="error"
+              accessibilityRole="alert"
+              accessibilityLiveRegion="polite"
+              testID="map-end-session-error"
+            >
+              {endErrorMessage}
+            </Text>
+          )}
+
           {/* [ADDED] Action buttons */}
           <View style={styles.actionsRow}>
             {/* List view — required for a11y (A11Y-006) */}
@@ -338,6 +401,40 @@ const MapScreen: React.FC = () => {
                 {t('share:actions.share')}
               </Text>
             </Pressable>
+
+            {/* [ADDED] "Fin de session côté propriétaire": owner of a shared session only.
+                Disabled with a spinner while the remote deletion is in progress.
+                [FIXED] Also kept while isEnding: the button must not vanish mid-deletion if the
+                shared state changes before the server answers. */}
+            {(canEndSession || isEnding) && (
+              <Pressable
+                onPress={handleEndSession}
+                disabled={isEnding}
+                style={({ pressed }) => [
+                  styles.actionButton,
+                  styles.dangerButton,
+                  pressed ? styles.dangerButtonPressed : undefined,
+                  isEnding ? styles.dangerButtonDisabled : undefined,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={t('share:end.action')}
+                accessibilityHint={t('share:end.actionHint')}
+                accessibilityState={{ disabled: isEnding, busy: isEnding }}
+                testID="map-btn-end-session"
+              >
+                {isEnding ? (
+                  <ActivityIndicator
+                    color={theme.color.text.onBrand}
+                    accessibilityLabel={t('share:end.inProgress')}
+                    testID="map-end-session-loading"
+                  />
+                ) : (
+                  <Text variant="small" weight="semibold" color="onBrand">
+                    {t('share:end.action')}
+                  </Text>
+                )}
+              </Pressable>
+            )}
 
             {/* [ADDED] F4 — share / stop sharing my position (GDPR).
                 [FIXED] Label/state based on hasSharingConsent (ACTIVE sharing), not on
@@ -521,6 +618,16 @@ const buildStyles = (theme: Theme, bottomInset: number) =>
     },
     secondaryButtonPressed: {
       backgroundColor: theme.color.interactive.neutral.pressed,
+    },
+    // [ADDED] "End session" — destructive action (danger fill, onBrand label in both modes)
+    dangerButton: {
+      backgroundColor: theme.color.interactive.danger.default,
+    },
+    dangerButtonPressed: {
+      backgroundColor: theme.color.interactive.danger.pressed,
+    },
+    dangerButtonDisabled: {
+      backgroundColor: theme.color.interactive.danger.disabled,
     },
     // [REMOVED] disabledButton — POI button now active (F3)
     // ─── List view modal ──────────────────────────────────────

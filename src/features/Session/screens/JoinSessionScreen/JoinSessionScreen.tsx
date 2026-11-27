@@ -16,6 +16,8 @@
  *                and the address search stay available to try again
  *              - expired / not found / closed link → i18n message + retry + cancel
  *              - success → switches to shared mode and offers to open the map
+ *              - [ADDED] own link (the owner of the shared session opens its own invitation) →
+ *                straight to the map tab, without a start point choice and without joining
  *
  *              No empty state: the screen always has content to show (the start point choice,
  *              or the join outcome). There is no list or remote data that could come back empty.
@@ -44,6 +46,7 @@ import AddressAutocomplete from '@features/Session/components/AddressAutocomplet
 import { useJoinStartPoint } from '@features/Session/hooks/useJoinStartPoint'; // [ADDED]
 import { useSessionShare } from '@features/Sharing/hooks/useSessionShare';
 import type { RootStackParamList } from '@navigations/types';
+import { useSharedSessionStore } from '@state/useSharedSessionStore'; // [ADDED] own-link detection
 
 /**
  * Internal state of the join screen.
@@ -137,6 +140,19 @@ const JoinSessionScreen: React.FC = () => {
     navigation.reset({ index: 0, routes: [{ name: 'Tabs', params: { screen: 'Map' } }] });
   }, [navigation]);
 
+  // [ADDED] "Propriétaire qui ouvre son propre lien": the owner of the shared session opened its
+  // own invitation link. Joining would turn it into a member of its own session; the session is
+  // already on this device, so the screen goes straight to the map, without asking for a start
+  // point and without any message. Boolean selector: stable value for Zustand v5.
+  const isOwnSession = useSharedSessionStore(
+    (s) => s.isShared && s.isOwner && sessionId.length > 0 && s.sessionId === sessionId,
+  );
+  useEffect(() => {
+    if (isOwnSession) {
+      handleOpenMap();
+    }
+  }, [isOwnSession, handleOpenMap]);
+
   const handleCancel = useCallback(() => {
     navigation.reset({ index: 0, routes: [{ name: 'Tabs', params: { screen: 'Create' } }] });
   }, [navigation]);
@@ -164,9 +180,14 @@ const JoinSessionScreen: React.FC = () => {
   // ─── Loading (joining) ─────────────────────────────────────
   // [MODIFIED] Locating is no longer a full-screen view: it stays on the choice view (inline
   // status + AddressAutocomplete's GPS button spinner), so the address search is not unmounted.
-  if (phase === 'joining') {
+  // [MODIFIED] Also shown for the single frame before the owner who opened its own link is sent
+  // to the map, instead of the start point choice.
+  if (phase === 'joining' || isOwnSession) {
     return (
-      <View style={styles.root} testID="join-screen-loading">
+      <View
+        style={styles.root}
+        testID={isOwnSession ? 'join-screen-own-session' : 'join-screen-loading'}
+      >
         <ActivityIndicator
           size="large"
           color={theme.color.text.brand}

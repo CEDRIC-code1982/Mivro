@@ -1,21 +1,20 @@
 /**
  * @file MapScreen.test.tsx
- * @description Tests d'intégration du MapScreen (F2).
- *              Integration tests for MapScreen (F2).
+ * @description Integration tests for MapScreen (F2).
  *
- *              Vérifie les 3 états : pas de session, session draft,
- *              session computed avec carte.
  *              Verifies 3 states: no session, draft session,
  *              computed session with map.
+ *              [ADDED] "Fin de session côté propriétaire": the "End session" button (owner of a
+ *              shared session only), its native confirmation, the loading and error states.
  *
  * @module features/Session/screens/MapScreen/MapScreen.integration.test
  */
 
-// [ADDED] Tests intégration MapScreen
+// [ADDED] MapScreen integration tests
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import React from 'react';
-import { AccessibilityInfo, Alert, Platform, Share } from 'react-native'; // [ADDED] F5 — retour utilisateur partage
+import { AccessibilityInfo, Alert, Platform, Share, type AlertButton } from 'react-native'; // [ADDED] F5 — share user feedback
 import type { Coordinates } from '@entities/Location';
 import type { MidpointSession, Participant } from '@entities/MidpointSession';
 import { SHARE_TTL_GUEST_MS } from '@entities/SharedSession'; // [ADDED] F5
@@ -52,7 +51,7 @@ jest.mock('react-i18next', () => ({
         'list.title': 'Participants',
         'list.midpoint': 'Point de rencontre',
         'list.close': 'Fermer',
-        // [ADDED] F4 — namespace realtime:* + accessibilité
+        // [ADDED] F4 — namespace realtime:* + accessibility
         'accessibility.mapLabel': `Carte avec ${String(opts?.participantCount ?? '')} participants`,
         'realtime:accessibility.liveMapLabel': `Carte en direct avec ${String(
           opts?.participantCount ?? '',
@@ -76,6 +75,17 @@ jest.mock('react-i18next', () => ({
         'realtime:errors.network': 'Connexion perdue. Vérifie ta connexion internet.',
         'realtime:errors.closed': 'Cette session est terminée.',
         'realtime:errors.unknown': 'Une erreur inattendue est survenue.',
+        // [ADDED] "Fin de session côté propriétaire" — namespace share:end.* + common
+        'share:end.action': 'Terminer la session',
+        'share:end.actionHint':
+          'Supprime la session pour tous les participants, avec leurs adresses de départ',
+        'share:end.inProgress': 'Fin de la session en cours',
+        'share:end.confirmTitle': 'Terminer la session ?',
+        'share:end.confirmMessage': 'La session sera supprimée pour tous les participants.',
+        'share:end.confirm': 'Terminer',
+        'share:end.errors.network': 'Connexion perdue : la session n’a pas pu être terminée.',
+        'share:end.errors.unknown': 'La session n’a pas pu être terminée. Réessaie.',
+        'common:actions.cancel': 'Annuler',
       };
       const fallback = typeof opts?.defaultValue === 'string' ? opts.defaultValue : key;
       return translations[key] ?? fallback;
@@ -84,7 +94,7 @@ jest.mock('react-i18next', () => ({
   }),
 }));
 
-// ─── Mock F4 — hook temps réel + auth ───────────────────────
+// ─── Mock F4 — real-time hook + auth ────────────────────────
 const mockStart = jest.fn();
 const mockStop = jest.fn();
 jest.mock('@features/Sharing/hooks/useRealtimeTracking', () => ({
@@ -136,7 +146,7 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 
-// [MODIFIED] Mock navigation (pour navigation vers POIScreen)
+// [MODIFIED] Mock navigation (for the navigation to POIScreen)
 const mockNavigate = jest.fn();
 jest.mock('@react-navigation/native', () => ({
   useNavigation: () => ({
@@ -145,10 +155,12 @@ jest.mock('@react-navigation/native', () => ({
   }),
 }));
 
-// ─── F5 — Mock DI container (partage + abonnement live) ─────
-// useSessionShare lit useAuthStore.getState().user (store persisté) → on expose
-// un zustandStorage in-memory pour que le middleware persist ne casse pas.
+// ─── F5 — Mock DI container (sharing + live subscription) ───
+// useSessionShare reads useAuthStore.getState().user (persisted store) → expose an
+// in-memory zustandStorage so that the persist middleware does not break.
 const mockSubscribeToSharedSession = jest.fn();
+// [ADDED] "Fin de session côté propriétaire": remote deletion awaited by endSession.
+const mockDeleteSharedSession = jest.fn<Promise<void>, [string]>();
 const mockShareExecute = jest.fn();
 const mockJoinExecute = jest.fn();
 const mockUnsubscribe = jest.fn();
@@ -160,6 +172,7 @@ jest.mock('@services/serviceContainer', () => ({
     joinSessionUseCase: { execute: mockJoinExecute },
     sessionShareService: {
       subscribeToSharedSession: mockSubscribeToSharedSession,
+      deleteSharedSession: mockDeleteSharedSession,
     },
     zustandStorage: {
       getItem: (key: string) => mockStorageMap.get(key) ?? null,
@@ -226,16 +239,16 @@ describe('MapScreen integration', () => {
     mockStart.mockClear();
     mockStop.mockClear();
 
-    // [ADDED] F5 — abonnement live renvoie un désabonnement mockable.
+    // [ADDED] F5 — the live subscription returns a mockable unsubscribe.
     mockSubscribeToSharedSession.mockReturnValue(mockUnsubscribe);
     mockShareExecute.mockResolvedValue({
       sessionId: 'session-001',
       link: 'mivro://session/session-001',
       expiresAt: Date.now() + SHARE_TTL_GUEST_MS,
     } satisfies CreateSharedSessionResult);
-    // [ADDED] F5 — espion sur Alert.alert (retour utilisateur du partage).
+    // [ADDED] F5 — spy on Alert.alert (share user feedback).
     alertSpy = jest.spyOn(Alert, 'alert').mockImplementation();
-    // [ADDED] F5 — share sheet native mockée (ne pas ouvrir de vraie UI).
+    // [ADDED] F5 — native share sheet mocked (do not open any real UI).
     jest.spyOn(Share, 'share').mockResolvedValue({ action: 'sharedAction' });
 
     useSessionStore.setState({ session: null });
@@ -248,7 +261,7 @@ describe('MapScreen integration', () => {
       trackingErrorCode: null,
       hasSharingConsent: false,
     });
-    // [ADDED] F5 — pas de session partagée par défaut (hook de synchro inerte).
+    // [ADDED] F5 — no shared session by default (sync hook inert).
     useSharedSessionStore.setState({
       isShared: false,
       isOwner: false,
@@ -258,6 +271,8 @@ describe('MapScreen integration', () => {
       members: [],
       status: 'idle',
       errorCode: null,
+      isEnding: false,
+      endErrorCode: null,
     });
   });
 
@@ -348,7 +363,7 @@ describe('MapScreen integration', () => {
     expect(screen.queryByTestId('map-list-midpoint')).toBeNull();
   });
 
-  // ─── F4 — Temps réel ──────────────────────────────────────
+  // ─── F4 — Real time ───────────────────────────────────────
   describe('F4 — real-time sharing', () => {
     it('opens the consent modal when "Partager ma position" is pressed', () => {
       useSessionStore.setState({ session: computedSession });
@@ -428,7 +443,7 @@ describe('MapScreen integration', () => {
     });
 
     it('stops SHARING (not the subscription) when toggling off while sharing', () => {
-      // Partage actif : abonné + consentement donné.
+      // Active sharing: subscribed + consent given.
       useSessionStore.setState({ session: computedSession });
       useRealtimeStore.setState({ sessionId: 'session-001', hasSharingConsent: true });
 
@@ -436,15 +451,15 @@ describe('MapScreen integration', () => {
 
       fireEvent.press(screen.getByTestId('map-btn-share'));
 
-      // [FIXED] Le toggle off coupe le PARTAGE (setSharingConsent(false)) mais
-      // CONSERVE l'abonnement (mode voir-seulement) → stop() n'est PAS appelé.
+      // [FIXED] Toggling off cuts the SHARING (setSharingConsent(false)) but
+      // KEEPS the subscription (view-only mode) → stop() is NOT called.
       expect(useRealtimeStore.getState().hasSharingConsent).toBe(false);
       expect(mockStop).not.toHaveBeenCalled();
     });
 
     it('share button label is based on hasSharingConsent — "Partager ma position" without consent', () => {
       useSessionStore.setState({ session: computedSession });
-      // Suivi actif mais sans consentement (mode voir-seulement).
+      // Active tracking but without consent (view-only mode).
       useRealtimeStore.setState({ sessionId: 'session-001', hasSharingConsent: false });
 
       render(<MapScreen />, { wrapper: createQueryClientWrapper() });
@@ -464,14 +479,14 @@ describe('MapScreen integration', () => {
     });
   });
 
-  // ─── F5 — Partage collaboratif (deep link) ────────────────
+  // ─── F5 — Collaborative sharing (deep link) ───────────────
   describe('F5 — collaborative sharing', () => {
     it('does NOT subscribe to the shared session when the session is not shared', () => {
       useSessionStore.setState({ session: computedSession });
 
       render(<MapScreen />, { wrapper: createQueryClientWrapper() });
 
-      // Hook useSharedSessionSync inerte tant que isShared est false.
+      // useSharedSessionSync hook inert while isShared is false.
       expect(mockSubscribeToSharedSession).not.toHaveBeenCalled();
     });
 
@@ -593,6 +608,274 @@ describe('MapScreen integration', () => {
         expect(mockStop).not.toHaveBeenCalled();
         expect(alertSpy).not.toHaveBeenCalled();
         expect(useSharedSessionStore.getState().isShared).toBe(false);
+      });
+    });
+
+    // [ADDED] "Fin de session côté propriétaire"
+    describe('end session (owner)', () => {
+      beforeEach(() => {
+        useSessionStore.setState({ session: computedSession });
+        useSharedSessionStore.setState({
+          isShared: true,
+          isOwner: true,
+          sessionId: 'session-001',
+          link: 'mivro://session/session-001',
+          status: 'synced',
+        });
+        mockDeleteSharedSession.mockResolvedValue(undefined);
+      });
+
+      /**
+       * Presses "End session" and returns the buttons of the native confirmation.
+       *
+       * @returns Buttons passed to Alert.alert
+       */
+      const openConfirmation = (): AlertButton[] => {
+        fireEvent.press(screen.getByTestId('map-btn-end-session'));
+        expect(alertSpy).toHaveBeenCalledTimes(1);
+        expect(alertSpy).toHaveBeenCalledWith(
+          'Terminer la session ?',
+          'La session sera supprimée pour tous les participants.',
+          expect.any(Array),
+        );
+        return alertSpy.mock.calls[0]?.[2] ?? [];
+      };
+
+      /**
+       * Presses the "End" button of the confirmation.
+       *
+       * @param buttons - Buttons passed to Alert.alert
+       */
+      const pressConfirm = async (buttons: AlertButton[]): Promise<void> => {
+        const confirm = buttons.find((b) => b.text === 'Terminer');
+        expect(confirm?.style).toBe('destructive');
+        await act(async () => {
+          confirm?.onPress?.();
+          await Promise.resolve();
+        });
+      };
+
+      it('shows the button to the owner, with a translated label and hint', () => {
+        render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+        const button = screen.getByTestId('map-btn-end-session');
+        expect(button.props.accessibilityLabel).toBe('Terminer la session');
+        expect(button.props.accessibilityHint).toBe(
+          'Supprime la session pour tous les participants, avec leurs adresses de départ',
+        );
+        expect(screen.getByText('Terminer la session')).toBeTruthy();
+        expect(screen.queryByTestId('map-end-session-loading')).toBeNull();
+        expect(screen.queryByTestId('map-end-session-error')).toBeNull();
+      });
+
+      it('hides the button from a member of the shared session', () => {
+        useSharedSessionStore.setState({ isOwner: false });
+
+        render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+        expect(screen.queryByTestId('map-btn-end-session')).toBeNull();
+      });
+
+      it('hides the button when the session is not shared', () => {
+        useSharedSessionStore.setState({ isShared: false, isOwner: false, sessionId: null });
+
+        render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+        expect(screen.queryByTestId('map-btn-end-session')).toBeNull();
+      });
+
+      it('"Cancel" in the confirmation does nothing', async () => {
+        render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+        const cancel = openConfirmation().find((b) => b.text === 'Annuler');
+        expect(cancel?.style).toBe('cancel');
+        await act(async () => {
+          cancel?.onPress?.();
+          await Promise.resolve();
+        });
+
+        expect(mockStop).not.toHaveBeenCalled();
+        expect(mockDeleteSharedSession).not.toHaveBeenCalled();
+        expect(useSharedSessionStore.getState().isShared).toBe(true);
+        expect(useSessionStore.getState().session).toBe(computedSession);
+        expect(screen.getByTestId('map-btn-end-session')).toBeTruthy();
+      });
+
+      it('"End" stops the tracking before ending the session, then purges it', async () => {
+        render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+        await pressConfirm(openConfirmation());
+
+        expect(mockStop).toHaveBeenCalledTimes(1);
+        expect(mockDeleteSharedSession).toHaveBeenCalledWith('session-001');
+        const stopOrder = mockStop.mock.invocationCallOrder[0] ?? Infinity;
+        const deleteOrder = mockDeleteSharedSession.mock.invocationCallOrder[0] ?? -Infinity;
+        expect(stopOrder).toBeLessThan(deleteOrder);
+        await waitFor(() => {
+          expect(screen.getByText('Aucune session active')).toBeTruthy();
+        });
+        expect(useSharedSessionStore.getState().isShared).toBe(false);
+        expect(useSessionStore.getState().session).toBeNull();
+      });
+
+      it('shows a disabled, busy button with a spinner while the session is ending', async () => {
+        let resolveDeletion: () => void = () => undefined;
+        mockDeleteSharedSession.mockReturnValue(
+          new Promise<void>((resolve) => {
+            resolveDeletion = resolve;
+          }),
+        );
+        render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+        await pressConfirm(openConfirmation());
+
+        const button = screen.getByTestId('map-btn-end-session');
+        expect(screen.getByTestId('map-end-session-loading')).toBeTruthy();
+        expect(button.props.accessibilityState).toEqual(
+          expect.objectContaining({ disabled: true, busy: true }),
+        );
+        expect(screen.queryByText('Terminer la session')).toBeNull();
+
+        await act(async () => {
+          resolveDeletion();
+          await Promise.resolve();
+        });
+      });
+
+      it('shows the translated error and keeps the session when the end fails', async () => {
+        mockDeleteSharedSession.mockRejectedValue(new SessionShareError('net', 'network'));
+        render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+        await pressConfirm(openConfirmation());
+
+        await waitFor(() => {
+          expect(screen.getByTestId('map-end-session-error')).toHaveTextContent(
+            'Connexion perdue : la session n’a pas pu être terminée.',
+          );
+        });
+        expect(useSessionStore.getState().session).toBe(computedSession);
+        expect(useSharedSessionStore.getState().isShared).toBe(true);
+        // The owner can try again: the button is back, enabled.
+        const button = screen.getByTestId('map-btn-end-session');
+        expect(button.props.accessibilityState).toEqual(
+          expect.objectContaining({ disabled: false }),
+        );
+        expect(screen.queryByTestId('map-end-session-loading')).toBeNull();
+      });
+
+      it('hides the end failure with the button once the shared session is gone', async () => {
+        mockDeleteSharedSession.mockRejectedValue(new SessionShareError('net', 'network'));
+        render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+        await pressConfirm(openConfirmation());
+        await waitFor(() => {
+          expect(screen.getByTestId('map-end-session-error')).toBeTruthy();
+        });
+
+        // The session is then purged on expiry while the Map tab stays mounted: the owner path of
+        // the sync clears the shared store.
+        act(() => {
+          useSharedSessionStore.getState().clearShared();
+        });
+
+        expect(screen.queryByTestId('map-btn-end-session')).toBeNull();
+        expect(screen.queryByTestId('map-end-session-error')).toBeNull();
+
+        // The owner presses "Share" again: the real share flow republishes the local session, whose
+        // id is the shared id (ShareSessionUseCase), so it comes back under the same session-001.
+        fireEvent.press(screen.getByTestId('map-btn-share-session'));
+        await waitFor(() => {
+          expect(screen.getByTestId('map-btn-end-session')).toBeTruthy();
+        });
+
+        expect(mockShareExecute).toHaveBeenCalledWith(
+          expect.objectContaining({ session: expect.objectContaining({ id: 'session-001' }) }),
+        );
+        const shared = useSharedSessionStore.getState();
+        expect(shared.isShared).toBe(true);
+        expect(shared.isOwner).toBe(true);
+        expect(shared.sessionId).toBe('session-001');
+        // Same id as the failed end, yet the stale failure is gone.
+        expect(screen.queryByTestId('map-end-session-error')).toBeNull();
+      });
+
+      it('falls back to the generic message for an untranslated error code', async () => {
+        // `expired` has no share:end.errors.* entry: the screen falls back to the unknown message.
+        mockDeleteSharedSession.mockRejectedValue(new SessionShareError('gone', 'expired'));
+        render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+        await pressConfirm(openConfirmation());
+
+        await waitFor(() => {
+          expect(screen.getByTestId('map-end-session-error')).toHaveTextContent(
+            'La session n’a pas pu être terminée. Réessaie.',
+          );
+        });
+      });
+
+      // Real RTDB order: latency compensation fires the local null event on the owner's own
+      // listener before the server answers the removal.
+      describe('null event first, then the deletion fails or hangs', () => {
+        let capturedHandler: SharedSessionUpdateHandler | undefined;
+
+        beforeEach(() => {
+          capturedHandler = undefined;
+          mockSubscribeToSharedSession.mockImplementation(
+            (_sessionId: string, handler: SharedSessionUpdateHandler) => {
+              capturedHandler = handler;
+              return mockUnsubscribe;
+            },
+          );
+        });
+
+        it('fails after the null event: the button stays, the error shows and the button is enabled again', async () => {
+          mockDeleteSharedSession.mockImplementation(async () => {
+            capturedHandler?.(null);
+            await Promise.resolve();
+            throw new SessionShareError('net', 'network');
+          });
+          render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+          expect(capturedHandler).toBeDefined();
+
+          await pressConfirm(openConfirmation());
+
+          await waitFor(() => {
+            expect(screen.getByTestId('map-end-session-error')).toHaveTextContent(
+              'Connexion perdue : la session n’a pas pu être terminée.',
+            );
+          });
+          const button = screen.getByTestId('map-btn-end-session');
+          expect(button.props.accessibilityState).toEqual(
+            expect.objectContaining({ disabled: false, busy: false }),
+          );
+          expect(screen.getByText('Terminer la session')).toBeTruthy();
+          expect(screen.queryByTestId('map-end-session-loading')).toBeNull();
+          // Nothing was purged by the null event, and the listener is still attached.
+          expect(useSharedSessionStore.getState().isShared).toBe(true);
+          expect(useSharedSessionStore.getState().isOwner).toBe(true);
+          expect(useSessionStore.getState().session).toBe(computedSession);
+          expect(mockUnsubscribe).not.toHaveBeenCalled();
+        });
+
+        it('hangs after the null event: the button stays, busy, disabled, with the spinner', async () => {
+          mockDeleteSharedSession.mockImplementation(() => {
+            capturedHandler?.(null);
+            return new Promise<void>(() => undefined);
+          });
+          render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+          await pressConfirm(openConfirmation());
+
+          const button = screen.getByTestId('map-btn-end-session');
+          expect(screen.getByTestId('map-end-session-loading')).toBeTruthy();
+          expect(button.props.accessibilityState).toEqual(
+            expect.objectContaining({ disabled: true, busy: true }),
+          );
+          expect(screen.queryByTestId('map-end-session-error')).toBeNull();
+          expect(useSharedSessionStore.getState().isShared).toBe(true);
+          expect(useSessionStore.getState().session).toBe(computedSession);
+          expect(mockUnsubscribe).not.toHaveBeenCalled();
+        });
       });
     });
   });

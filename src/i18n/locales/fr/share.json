@@ -42,6 +42,20 @@
     "title": "Session terminée",
     "message": "Cette session est terminée ou a expiré. Les adresses des autres participants ont été effacées de ton appareil."
   },
+  "end": {
+    "action": "Terminer la session",
+    "actionHint": "Supprime la session pour tous les participants, avec leurs adresses de départ",
+    "inProgress": "Fin de la session en cours",
+    "confirmTitle": "Terminer la session ?",
+    "confirmMessage": "La session sera supprimée pour tous les participants, avec leurs adresses de départ. Cette action est définitive.",
+    "confirm": "Terminer",
+    "errors": {
+      "not_configured": "Le partage n'est pas disponible : la session n'a pas pu être terminée.",
+      "network": "Connexion perdue : la session n'a pas pu être terminée. Vérifie ta connexion et réessaie.",
+      "permission_denied": "Accès refusé : la session n'a pas pu être terminée.",
+      "unknown": "La session n'a pas pu être terminée. Réessaie."
+    }
+  },
   "errors": {
     "title": "Impossible de rejoindre la session",
     "not_configured": "Le partage n'est pas encore disponible. Réessaie plus tard.",

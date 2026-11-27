@@ -28,7 +28,10 @@ import {
   type SharedSessionMember,
 } from '@entities/SharedSession';
 import type { ICrashReporter } from '@services/domain/crash/ICrashReporter';
-import { FirebaseSessionShareService } from '@services/infra/realtime/FirebaseSessionShareService';
+import {
+  DELETE_SESSION_TIMEOUT_MS,
+  FirebaseSessionShareService,
+} from '@services/infra/realtime/FirebaseSessionShareService';
 
 const mockGetDatabase = getDatabase as jest.Mock;
 const mockGetApp = getApp as jest.Mock;
@@ -78,6 +81,23 @@ const rawNode = (overrides: Record<string, unknown> = {}): Record<string, unknow
   ...overrides,
 });
 
+/** RTDB special path read by deleteSharedSession before removing the node. */
+const CONNECTED_PATH = '.info/connected';
+/** Upper bound of microtask hops awaited for deleteSharedSession to reach remove(). */
+const MAX_MICROTASK_HOPS = 20;
+
+/**
+ * Makes `get` answer `connected` on `.info/connected` and an absent node elsewhere.
+ *
+ * @param connected - Value of the `.info/connected` snapshot
+ * @param getMock - `get` mock to configure (the isolated EU registry passes its own)
+ */
+const mockConnected = (connected: unknown, getMock: jest.Mock = mockGet): void => {
+  getMock.mockImplementation((target: { path?: string }) =>
+    Promise.resolve({ val: () => (target.path === CONNECTED_PATH ? connected : null) }),
+  );
+};
+
 describe('FirebaseSessionShareService', () => {
   const crashReporter = mock<ICrashReporter>();
   let service: FirebaseSessionShareService;
@@ -92,7 +112,9 @@ describe('FirebaseSessionShareService', () => {
     mockOnValue.mockReturnValue(jest.fn());
     mockUpdate.mockResolvedValue(undefined);
     mockRemove.mockResolvedValue(undefined);
-    mockGet.mockResolvedValue({ val: () => null });
+    // Default: online (`.info/connected` is true), every other node is absent.
+    // Tests that read a session node override mockGet with mockResolvedValue.
+    mockConnected(true);
 
     service = new FirebaseSessionShareService(crashReporter);
   });
@@ -445,6 +467,16 @@ describe('FirebaseSessionShareService', () => {
       });
     });
 
+    it('reads .info/connected on the same database before removing', async () => {
+      await service.deleteSharedSession(SESSION_ID);
+
+      expect(mockGet).toHaveBeenCalledWith({ __mockRef: true, path: CONNECTED_PATH });
+      expect(mockRef).toHaveBeenCalledWith({ __mockDatabase: true }, CONNECTED_PATH);
+      const getOrder = mockGet.mock.invocationCallOrder[0] ?? Number.NaN;
+      const removeOrder = mockRemove.mock.invocationCallOrder[0] ?? Number.NaN;
+      expect(getOrder).toBeLessThan(removeOrder);
+    });
+
     it('maps and reports a removal error', async () => {
       mockRemove.mockRejectedValue(new Error('permission denied'));
 
@@ -452,6 +484,127 @@ describe('FirebaseSessionShareService', () => {
         code: 'permission_denied',
       });
       expect(crashReporter.captureException).toHaveBeenCalled();
+    });
+
+    it.each([
+      ['permission denied by security rules', 'permission_denied'],
+      ['Client is offline', 'network'],
+      ['something totally unexpected', 'unknown'],
+    ])('maps a Firebase removal error "%s" → %s, as before', async (message, expectedCode) => {
+      mockRemove.mockRejectedValue(new Error(message));
+
+      await expect(service.deleteSharedSession(SESSION_ID)).rejects.toMatchObject({
+        name: 'SessionShareError',
+        code: expectedCode,
+      });
+      expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+    });
+
+    it('maps and reports a failure of the .info/connected read, without removing', async () => {
+      mockGet.mockRejectedValue(new Error('network unavailable'));
+
+      await expect(service.deleteSharedSession(SESSION_ID)).rejects.toMatchObject({
+        code: 'network',
+      });
+      expect(mockRemove).not.toHaveBeenCalled();
+      expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+    });
+
+    // ─── Offline: fail fast, nothing queued ─────────────────
+    it.each([
+      ['false', false],
+      ['null', null],
+    ])(
+      'rejects with network and never calls remove when .info/connected is %s',
+      async (_label, connected) => {
+        mockConnected(connected);
+
+        await expect(service.deleteSharedSession(SESSION_ID)).rejects.toMatchObject({
+          name: 'SessionShareError',
+          code: 'network',
+        });
+        // No remove() → nothing is queued by the SDK for a later reconnection.
+        expect(mockRemove).not.toHaveBeenCalled();
+        expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    // ─── Deadline (fake timers) ─────────────────────────────
+    describe('deadline', () => {
+      beforeEach(() => {
+        jest.useFakeTimers();
+      });
+
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it('rejects with network at DELETE_SESSION_TIMEOUT_MS when remove never settles', async () => {
+        mockRemove.mockReturnValue(new Promise<void>(() => undefined));
+        let settled = false;
+        // Capture the outcome now so the rejection is never unhandled.
+        const outcome = service.deleteSharedSession(SESSION_ID).then(
+          () => {
+            settled = true;
+            return 'resolved';
+          },
+          (error: unknown) => {
+            settled = true;
+            return error;
+          },
+        );
+        // The deadline is armed after the `.info/connected` read resolves: let it run first,
+        // otherwise the clock would advance before the timer exists.
+        for (
+          let hop = 0;
+          hop < MAX_MICROTASK_HOPS && mockRemove.mock.calls.length === 0;
+          hop += 1
+        ) {
+          await Promise.resolve();
+        }
+        expect(mockRemove).toHaveBeenCalledTimes(1);
+        expect(jest.getTimerCount()).toBe(1);
+
+        await jest.advanceTimersByTimeAsync(DELETE_SESSION_TIMEOUT_MS - 1);
+        expect(settled).toBe(false);
+
+        await jest.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        expect(await outcome).toMatchObject({ name: 'SessionShareError', code: 'network' });
+        expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+        expect(jest.getTimerCount()).toBe(0);
+      });
+
+      it('uses a 15 s deadline', () => {
+        expect(DELETE_SESSION_TIMEOUT_MS).toBe(15_000);
+      });
+
+      it('leaves no pending timer after a successful removal', async () => {
+        const clearSpy = jest.spyOn(global, 'clearTimeout');
+
+        await service.deleteSharedSession(SESSION_ID);
+
+        expect(jest.getTimerCount()).toBe(0);
+        expect(clearSpy).toHaveBeenCalledTimes(1);
+      });
+
+      it('leaves no pending timer after a Firebase removal error', async () => {
+        mockRemove.mockRejectedValue(new Error('permission denied'));
+
+        await expect(service.deleteSharedSession(SESSION_ID)).rejects.toMatchObject({
+          code: 'permission_denied',
+        });
+        expect(jest.getTimerCount()).toBe(0);
+      });
+
+      it('arms no timer when offline', async () => {
+        mockConnected(false);
+
+        await expect(service.deleteSharedSession(SESSION_ID)).rejects.toMatchObject({
+          code: 'network',
+        });
+        expect(jest.getTimerCount()).toBe(0);
+      });
     });
   });
 
@@ -536,15 +689,19 @@ describe('FirebaseSessionShareService db() — EU FIREBASE_DATABASE_URL defined'
           getDatabase: getDatabaseEu,
           ref: refEu,
           remove: removeEu,
+          get: getEu,
         } = require('@react-native-firebase/database') as {
           getDatabase: jest.Mock;
           ref: jest.Mock;
           remove: jest.Mock;
+          get: jest.Mock;
         };
         getAppEu.mockReset().mockReturnValue(appHandle);
         getDatabaseEu.mockReset().mockReturnValue({ __mockDatabase: true });
         refEu.mockReset().mockImplementation((_db, path) => ({ __mockRef: true, path }));
         removeEu.mockReset().mockResolvedValue(undefined);
+        // The isolated registry has its own `get` mock: report the client online.
+        mockConnected(true, getEu.mockReset());
 
         const { FirebaseSessionShareService: ServiceEu } =
           require('@services/infra/realtime/FirebaseSessionShareService') as {

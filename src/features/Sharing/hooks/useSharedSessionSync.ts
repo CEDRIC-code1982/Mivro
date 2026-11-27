@@ -14,7 +14,10 @@
  *                shared state (GDPR). [MODIFIED] On a member's device, the local copy of
  *                the session is purged too and the screen is told through
  *                `onEndedRemotely`; on the owner's device, only the shared state is
- *                purged (the owner ended the session itself).
+ *                purged (the owner ended the session itself). [FIXED] While the owner is
+ *                ending the session (`useSharedSessionStore.isEnding`), the null event is
+ *                ignored: it may be RTDB's local, latency-compensated event of a deletion
+ *                the server can still refuse.
  *
  *              **Unsubscribes** on unmount AND on any sessionId change
  *              (effect cleanup) → no subscription leak.
@@ -99,6 +102,20 @@ export const useSharedSessionSync = (options?: UseSharedSessionSyncOptions): voi
 
     const unsubscribe = sessionShareService.subscribeToSharedSession(sessionId, (shared) => {
       if (shared === null) {
+        // [FIXED] Owner ending the session (`useSessionShare.endSession`, deletion in progress):
+        // with RTDB latency compensation, `remove()` fires this null event LOCALLY, before the
+        // server answers. Purging here would unsubscribe this listener and hide "End session"; if
+        // the server then refused, the shared store would stay empty. The event is ignored: on
+        // success `endSession` purges everything itself, on refusal the SDK sends the restored
+        // data back to this still-subscribed listener. The flag is read WHEN the event arrives
+        // (getState), not when the effect subscribed, since it is set after the subscription.
+        if (isOwner && useSharedSessionStore.getState().isEnding) {
+          console.log(
+            `[INFO][useSharedSessionSync][onUpdate][?][${timestamp()}] ` +
+              'Null event while the owner is ending the session — ignored',
+          );
+          return;
+        }
         // The node disappeared (deleted by the owner / TTL purge) → GDPR.
         console.log(
           `[INFO][useSharedSessionSync][onUpdate][?][${timestamp()}] ` +
@@ -106,8 +123,9 @@ export const useSharedSessionSync = (options?: UseSharedSessionSyncOptions): voi
         );
         clearShared();
         if (isOwner) {
-          // The owner ended the session itself: `useCreateSessionFlow.reset` deletes the node and
-          // then empties its own session. Nothing else to do, and nothing to tell.
+          // The owner ended the session itself (`useCreateSessionFlow.reset`, or a null event
+          // delivered after `endSession` succeeded), or the node was purged at expiry: the
+          // owner's own flow empties its session. Nothing else to do, and nothing to tell.
           return;
         }
         // [ADDED] Member: the local copy holds the other members' start addresses → purge it,

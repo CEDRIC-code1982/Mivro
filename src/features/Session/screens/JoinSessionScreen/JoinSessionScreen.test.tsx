@@ -14,6 +14,9 @@
  *              the text announced on iOS, never by its i18n key (the key may still change). The real
  *              `AddressAutocomplete` is rendered, with `useGeocodeQuery` mocked
  *              (`@gorhom/bottom-sheet` is mocked in `jest.setup.js`).
+ *              [ADDED] Own link: the owner of the shared session (same `sessionId` in the real
+ *              shared store) goes straight to the Map tab, without the start point choice and
+ *              without joining.
  *
  * @module features/Session/screens/JoinSessionScreen/JoinSessionScreen.test
  */
@@ -27,6 +30,7 @@ import type { Location } from '@entities/Location';
 import type { UseJoinStartPointResult } from '@features/Session/hooks/useJoinStartPoint';
 import JoinSessionScreen from '@features/Session/screens/JoinSessionScreen/JoinSessionScreen';
 import type { GpsFailureCode } from '@services/domain/geolocation/gpsFailureCode';
+import { useSharedSessionStore } from '@state/useSharedSessionStore';
 
 // ─── Mock i18n (namespaces share + create) ──────────────────
 jest.mock('react-i18next', () => ({
@@ -194,6 +198,17 @@ describe('JoinSessionScreen', () => {
     mockJoinStartPoint.addressUnresolved = false;
     mockJoinStartPoint.locateByGps.mockResolvedValue(undefined);
     mockUseGeocodeQuery.mockReturnValue({ data: undefined, isLoading: false, error: null });
+    // [ADDED] No shared session by default: the own-link redirection stays off.
+    useSharedSessionStore.setState({
+      isShared: false,
+      isOwner: false,
+      sessionId: null,
+      link: null,
+      meta: null,
+      members: [],
+      status: 'idle',
+      errorCode: null,
+    });
   });
 
   afterEach(() => {
@@ -599,6 +614,58 @@ describe('JoinSessionScreen', () => {
       expect(cancel.props.accessibilityRole).toBe('button');
       expect(cancel.props.accessibilityLabel).toBe('Annuler');
       expect(cancel.props.accessibilityHint).toBe("Revient à l'écran de création");
+    });
+  });
+
+  // ─── Own link ─────────────────────────────────────────────
+  // [ADDED] "Propriétaire qui ouvre son propre lien"
+  describe('own shared session (owner opens its own link)', () => {
+    const MAP_TAB_RESET = { index: 0, routes: [{ name: 'Tabs', params: { screen: 'Map' } }] };
+
+    beforeEach(() => {
+      useSharedSessionStore.setState({
+        isShared: true,
+        isOwner: true,
+        sessionId: 'session-001',
+        link: 'mivro://session/session-001',
+        status: 'synced',
+      });
+    });
+
+    it('goes straight to the Map tab, without the start point choice and without joining', () => {
+      // A start point is available: even so, no confirm view and no join.
+      mockJoinStartPoint.initialStartLocation = START_LOCATION;
+
+      const { getByTestId, queryByTestId } = render(<JoinSessionScreen />);
+
+      expect(mockReset).toHaveBeenCalledTimes(1);
+      expect(mockReset).toHaveBeenCalledWith(MAP_TAB_RESET);
+      expect(getByTestId('join-screen-own-session')).toBeTruthy();
+      expect(queryByTestId('join-screen-choose')).toBeNull();
+      expect(queryByTestId('join-btn-confirm')).toBeNull();
+      expect(mockJoin).not.toHaveBeenCalled();
+      expect(mockJoinStartPoint.locateByGps).not.toHaveBeenCalled();
+      expect(useSharedSessionStore.getState().isOwner).toBe(true);
+    });
+
+    it('offers the start point choice for a link to another session', () => {
+      mockSessionId = 'session-002';
+
+      const { getByTestId, queryByTestId } = render(<JoinSessionScreen />);
+
+      expect(getByTestId('join-screen-choose')).toBeTruthy();
+      expect(queryByTestId('join-screen-own-session')).toBeNull();
+      expect(mockReset).not.toHaveBeenCalled();
+    });
+
+    it('offers the start point choice to a member of the same session', () => {
+      useSharedSessionStore.setState({ isOwner: false });
+
+      const { getByTestId, queryByTestId } = render(<JoinSessionScreen />);
+
+      expect(getByTestId('join-screen-choose')).toBeTruthy();
+      expect(queryByTestId('join-screen-own-session')).toBeNull();
+      expect(mockReset).not.toHaveBeenCalled();
     });
   });
 

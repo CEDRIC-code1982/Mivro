@@ -1,7 +1,74 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-11-26 (jonction sur une session supprimée : `not_found` et `removeMember` best-effort).
+> Dernière mise à jour : 2026-11-27 (fin de session côté propriétaire : `endSession`, bouton « Terminer la session », propriétaire qui ouvre son propre lien, puis correctif de revue : drapeau `isEnding`, suppression hors ligne et délai).
+
+## Fin de session côté propriétaire (2026-11-27, branche `fix/fin-de-session-proprietaire`)
+
+Deux items déjà inscrits au TODO (« Bouton « Terminer la session » côté propriétaire » et
+« Propriétaire qui ouvre son propre lien d'invitation », P2, relevés par le reviewer sur
+`fix/jonction-invite-fin-de-session`). Options retenues par Cédric le 2026-11-26 (« on suit tes
+recos »).
+
+- **Hook** (`useSessionShare`) : nouvelle méthode `endSession(): Promise<boolean>`, avec
+  `isEnding` et `endErrorCode` (distincts de `isBusy`/`errorCode`). Elle **attend**
+  `deleteSharedSession`, puis fait `clearShared` et `resetSession` ; en cas d'échec, rien de
+  local n'est touché et le code d'erreur est exposé. `isEnding` est lu dans le store partagé
+  (correctif de revue, ci-dessous). `endErrorCode` aussi (revues 2 à 4) : effacé par
+  `clearShared` et `setShared`. Garde : `false` sans erreur si rien n'est partagé, refus
+  (`unknown`) pour un non-propriétaire ou une session sans `sessionId`. `useCreateSessionFlow.reset` est inchangé
+  (best-effort, toujours sans appelant).
+- **Garde de `join`** : si l'appareil est propriétaire du même `sessionId`, `join` retourne
+  `true` sans effet ; `isOwner` reste à `true`.
+- **`MapScreen`** : bouton « Terminer la session » (`map-btn-end-session`, style danger), visible
+  si `isShared && isOwner`. Alerte native : « Annuler » (`common:actions.cancel`) ou
+  « Terminer » (destructif), qui fait `stop()` puis `endSession()`. Pendant l'appel : bouton
+  désactivé avec indicateur de chargement. Échec : message traduit sous le résumé
+  (`map-end-session-error`, annoncé sur iOS), session gardée pour réessayer ; le suivi temps réel
+  reste arrêté.
+- **`JoinSessionScreen`** : le propriétaire qui ouvre son propre lien est redirigé vers l'onglet
+  Carte, sans choix du point de départ ni jonction (`join-screen-own-session` le temps de la
+  redirection).
+- **`useSharedSessionSync`** : côté propriétaire, l'événement `null` de RTDB ne fait que
+  `clearShared` (pas d'alerte, pas de second `resetSession`), et il est ignoré pendant
+  `isEnding` (correctif de revue, ci-dessous).
+- i18n `share` FR + EN : `end.*` (`action`, `actionHint`, `inProgress`, `confirmTitle`,
+  `confirmMessage`, `confirm`, `errors.*`).
+- Tests : +24 (`useSessionShare` +13, `MapScreen.integration` +8, `JoinSessionScreen` +3) ;
+  Jest : 93 suites, 1499 → 1523 tests.
+- **Revue du 2026-11-27 (CHANGES_REQUESTED), correctif validé par Cédric** :
+  - **Bug** : tant qu'un listener RTDB est actif, la compensation de latence fait arriver
+    l'événement `null` en local avant la réponse du serveur. Il vidait le store partagé et
+    retirait le bouton avant qu'un échec ne puisse s'afficher. Hors ligne, `remove()` restait en
+    attente sans fin.
+  - **Drapeau** : `useSharedSessionStore` gagne `isEnding` + `setEnding` (`clearShared` le remet
+    à faux). Un statut `ending` a été écarté : `setStatus` et `syncFromRemote` écrasent le statut.
+    `endSession` pose le drapeau avant la suppression ; succès → `clearShared` + `resetSession` ;
+    échec → `setEnding(false)` seul, store et abonnement intacts (si le serveur refuse, les
+    données restaurées reviennent par le listener). `useSharedSessionSync` ignore le `null` côté
+    propriétaire si `isEnding` est posé à son arrivée (`getState()`). `MapScreen` garde le bouton
+    tant que `canEndSession || isEnding`.
+  - **Hors ligne et délai** : `FirebaseSessionShareService.deleteSharedSession` lit
+    `.info/connected` et rejette tout de suite en `network` hors ligne, sans rien mettre en file ;
+    sinon `remove()` fait la course avec `DELETE_SESSION_TIMEOUT_MS` (15 s), qui rejette aussi en
+    `network`.
+  - **Fenêtre résiduelle** (TSDoc du port) : une suppression déjà en file peut s'appliquer à la
+    reconnexion alors que l'échec a été affiché ; un nouvel essai réussit (supprimer un nœud
+    absent passe).
+  - Tests : +25 (adapter, store, `useSharedSessionSync`, `useSessionShare`, `MapScreen`) ;
+    1523 → 1548. TODO : item P3 « Faux `ISessionShareService` partagé… » ajouté. Pas d'entrée
+    JOURNAL-ECHECS (défaut attrapé par le reviewer, décision de Cédric).
+  - Revues 2 à 4 : l'erreur de fin de session restait affichée sans bouton après une purge à
+    expiration (onglet Carte monté), puis revenait sur un repartage, qui reprend l'id de la session
+    locale. Elle vit désormais dans `useSharedSessionStore` (`endErrorCode`, `setEndError`) :
+    effacée par `clearShared` et `setShared`, conservée par `syncFromRemote` et `setStatus` (refus
+    serveur). `endSession` sans rien de partagé sort sans erreur. Test de `MapScreen` par le vrai
+    bouton « Partager » (même id) ; +8 tests, 1556.
+- TODO : les deux items cochés ; « Brouillon vide recréé après une fin de session distante »
+  vaut aussi côté propriétaire après « Terminer » (même `resetSession`), noté dans l'item.
+- Reste à Cédric : cas T9 du plan temps réel sur appareil, provoqué maintenant par le bouton
+  (plus de suppression dans la console RTDB), et propriétaire qui ouvre son propre lien ; dire
+  si `purgeExpiredSessions` est déployée (item « `expiresAt` sans purge automatique »).
 
 ## Jonction sur une session supprimée (2026-11-26, branche `fix/jonction-session-supprimee`)
 
@@ -153,9 +220,9 @@ des autres membres) sans en être averti.
 - **Fin de session côté invité** : `useSharedSessionSync({ onEndedRemotely })`. Nœud distant
   disparu : membre → `clearShared`, `resetSession`, puis le callback, auquel `MapScreen` répond par
   `stop()` du suivi et l'alerte `share:ended` ; propriétaire → `clearShared` seul, sans alerte.
-  Aujourd'hui, le nœud ne disparaît que par la purge à expiration (`purgeExpiredSessions`) :
-  aucun écran n'appelle `useCreateSessionFlow.reset`, le chemin propriétaire est prêt mais sans
-  interface.
+  À cette date, le nœud ne disparaissait que par la purge à expiration (`purgeExpiredSessions`) :
+  le chemin propriétaire était prêt mais sans interface (bouton « Terminer la session » livré le
+  2026-11-27, `fix/fin-de-session-proprietaire`).
 - **Corrections après revue** :
   - `share:ended.message` ne désigne plus l'organisateur : « Cette session est terminée ou a
     expiré… ».
@@ -179,8 +246,8 @@ des autres membres) sans en être averti.
 - Défauts passés à travers le harness : J-069 (doc, `docclaims`), J-070 (course sur le rôle
   propriétaire, trouvée par le reviewer).
 - Reste à Cédric : cas T2 (jonction d'un invité neuf) et T9 (fin de session vue par l'invité) du
-  plan temps réel, sur appareil. Sans bouton « Terminer la session », T9 ne se provoque qu'en
-  supprimant `sessions/<id>` dans la console RTDB.
+  plan temps réel, sur appareil. Depuis le 2026-11-27 (`fix/fin-de-session-proprietaire`), T9 se
+  provoque avec le bouton « Terminer la session » du propriétaire, sans passer par la console RTDB.
 
 ## Erreur de suivi durable sur la carte (2026-11-19, branche `fix/erreur-suivi-durable`)
 
@@ -696,13 +763,13 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 
 ---
 
-## Métriques actuelles (mesurées le 2026-11-26 pour les tests, le 2026-09-26 pour le reste)
+## Métriques actuelles (mesurées le 2026-11-27 pour les tests, le 2026-09-26 pour le reste)
 
 | Métrique                           | Valeur                                                            |
 | ---------------------------------- | ----------------------------------------------------------------- |
 | Fichiers code (`src/`, hors tests) | 124                                                               |
 | Suites de tests                    | 93                                                                |
-| Tests (cas) — `npm run check`      | 1499                                                              |
+| Tests (cas) — `npm run check`      | 1556                                                              |
 | Entités core                       | 9                                                                 |
 | Ports                              | 9 (+`IBiometricService`)                                          |
 | Use cases                          | 9                                                                 |

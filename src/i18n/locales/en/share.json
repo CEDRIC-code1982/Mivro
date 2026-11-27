@@ -42,6 +42,20 @@
     "title": "Session ended",
     "message": "This session has ended or expired. The other participants' addresses were removed from your device."
   },
+  "end": {
+    "action": "End session",
+    "actionHint": "Deletes the session for all participants, along with their start addresses",
+    "inProgress": "Ending the session",
+    "confirmTitle": "End the session?",
+    "confirmMessage": "The session will be deleted for all participants, along with their start addresses. This cannot be undone.",
+    "confirm": "End",
+    "errors": {
+      "not_configured": "Sharing is not available: the session could not be ended.",
+      "network": "Connection lost: the session could not be ended. Check your connection and try again.",
+      "permission_denied": "Access denied: the session could not be ended.",
+      "unknown": "The session could not be ended. Please try again."
+    }
+  },
   "errors": {
     "title": "Could not join the session",
     "not_configured": "Sharing is not available yet. Please try again later.",

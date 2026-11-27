@@ -13,6 +13,13 @@
  *                the local store ("shared" mode). The start location is chosen
  *                on the join screen; a device without a profile gets a guest
  *                profile first (ADR-004, guest-first).
+ *                [ADDED] "Propriétaire qui ouvre son propre lien": the owner of the
+ *                shared session who opens its own link stays the owner; nothing is
+ *                joined.
+ *              - [ADDED] `endSession()`: the owner ends its shared session. The remote
+ *                node is deleted first (awaited); only once the deletion succeeded
+ *                are the shared state and the local session purged. On failure,
+ *                nothing local is touched, so the owner can try again.
  *
  *              Presentation goes through use cases via the DI container: it
  *              NEVER imports firebase (dependency rule).
@@ -133,22 +140,50 @@ export interface UseSessionShareResult {
   isBusy: boolean;
   /** i18n error code of the last operation, or null */
   errorCode: string | null;
+  /**
+   * [ADDED] Ends the shared session owned by this device (GDPR). Awaits the deletion of the remote
+   * node; on success, purges the shared state then the local session. On failure, the local
+   * session and the shared state are left untouched and `endErrorCode` is set.
+   *
+   * @returns true if the session was ended
+   */
+  endSession: () => Promise<boolean>;
+  /** [ADDED] true while `endSession` is in progress (read from `useSharedSessionStore.isEnding`) */
+  isEnding: boolean;
+  /**
+   * [ADDED] i18n error code of the last `endSession` failure (namespace share.end.errors.*), or
+   * null. Read from `useSharedSessionStore.endErrorCode`: cleared when the shared session is purged
+   * (`clearShared`) or shared again (`setShared`).
+   */
+  endErrorCode: string | null;
 }
 
 /**
  * Collaborative session sharing orchestration hook.
  *
- * @returns share / join actions + isBusy / errorCode state
+ * @returns share / join / endSession actions + isBusy / errorCode / isEnding / endErrorCode state
  */
 export const useSessionShare = (): UseSessionShareResult => {
   const [isBusy, setIsBusy] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  // [ADDED] Kept apart from isBusy/errorCode: a share failure must not show up as an end failure.
+  // [MODIFIED] "ending" lives in the shared store (not in local state): `useSharedSessionSync` must
+  // read it when RTDB fires its local null event during the deletion (see endSession).
+  const isEnding = useSharedSessionStore((s) => s.isEnding);
+  const setEnding = useSharedSessionStore((s) => s.setEnding);
+  // [MODIFIED] The end failure lives in the shared store too: `clearShared` (session gone: purged
+  // on expiry, ended elsewhere) and `setShared` (new share, even under the same id) clear it, so a
+  // stale "try again" message never resurfaces without its button.
+  const endErrorCode = useSharedSessionStore((s) => s.endErrorCode);
+  const setEndError = useSharedSessionStore((s) => s.setEndError);
 
   const localSession = useSessionStore((s) => s.session);
   const loadSharedSession = useSessionStore((s) => s.loadSharedSession);
+  const resetSession = useSessionStore((s) => s.resetSession); // [ADDED]
   const setShared = useSharedSessionStore((s) => s.setShared);
   const setStatus = useSharedSessionStore((s) => s.setStatus);
   const syncFromRemote = useSharedSessionStore((s) => s.syncFromRemote);
+  const clearShared = useSharedSessionStore((s) => s.clearShared); // [ADDED]
 
   const share = useCallback(
     async (shareMessage?: (link: string) => string): Promise<string | null> => {
@@ -213,6 +248,18 @@ export const useSessionShare = (): UseSessionShareResult => {
 
   const join = useCallback(
     async (sessionId: string, startLocation: Location): Promise<boolean> => {
+      // [ADDED] "Propriétaire qui ouvre son propre lien": joining its own session would turn the
+      // owner into a member (`setShared(..., false)`), and the owner would then lose the right to
+      // end it. The session is already open on this device: nothing to join, the owner stays the
+      // owner.
+      const current = useSharedSessionStore.getState();
+      if (current.isShared && current.isOwner && current.sessionId === sessionId) {
+        console.log(
+          `[INFO][useSessionShare][join][?][${timestamp()}] Own shared session — join skipped`,
+        );
+        return true;
+      }
+
       setIsBusy(true);
       setErrorCode(null);
       setStatus('joining');
@@ -254,5 +301,53 @@ export const useSessionShare = (): UseSessionShareResult => {
     [loadSharedSession, setShared, setStatus, syncFromRemote],
   );
 
-  return { share, join, isBusy, errorCode };
+  const endSession = useCallback(async (): Promise<boolean> => {
+    const { isShared, isOwner, sessionId } = useSharedSessionStore.getState();
+    if (!isShared) {
+      // [MODIFIED] Nothing is shared any more (purged on expiry, ended elsewhere): there is nothing
+      // left to end, which is not an error.
+      return false;
+    }
+    if (!isOwner || sessionId === null) {
+      // Defensive: the screen only offers "End session" to the owner of a shared session.
+      setEndError('unknown');
+      return false;
+    }
+
+    // [FIXED] Flag set BEFORE the deletion: with RTDB latency compensation, `remove()` fires a
+    // local null event right away, before the server answers. `useSharedSessionSync` ignores that
+    // event on the owner's device while the flag is set, so a refused deletion leaves the shared
+    // store and the subscription intact (the SDK then sends the restored data to the listener).
+    setEnding(true);
+    setEndError(null);
+
+    try {
+      // Awaited, unlike `useCreateSessionFlow.reset`: the local session is only purged once the
+      // remote node (with the members' start addresses) is gone, so a failure can be retried.
+      const { sessionShareService } = getContainer();
+      await sessionShareService.deleteSharedSession(sessionId);
+
+      // Success: `clearShared` also clears the ending flag and unsubscribes the sync (isShared →
+      // false). A null event delivered after this point finds the flag cleared and only calls
+      // `clearShared` again (idempotent) on the owner's device: no second `resetSession`, no
+      // "session ended" alert.
+      clearShared();
+      resetSession();
+
+      console.log(`[INFO][useSessionShare][endSession][?][${timestamp()}] Shared session ended`);
+      return true;
+    } catch (error: unknown) {
+      // Failure: only the flag is cleared; the shared store, the subscription and the local
+      // session are left untouched so the owner can try again.
+      setEnding(false);
+      const code = toErrorCode(error);
+      setEndError(code);
+      console.error(
+        `[ERROR][useSessionShare][endSession][?][${timestamp()}] End failed | code: ${code}`,
+      );
+      return false;
+    }
+  }, [clearShared, resetSession, setEndError, setEnding]);
+
+  return { share, join, isBusy, errorCode, endSession, isEnding, endErrorCode };
 };

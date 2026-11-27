@@ -154,8 +154,16 @@ export interface ISessionShareService {
    *
    * Idempotent: does not throw if the session no longer exists.
    *
+   * Always settles: rejects with `network` right away when the device is
+   * offline (nothing is queued), and with `network` when the server does not
+   * acknowledge the deletion within a bounded delay. Residual window: a
+   * deletion queued before that delay may still be applied when the
+   * connection comes back, after the failure has been shown; a new attempt
+   * then succeeds, since deleting a missing node passes.
+   *
    * @param sessionId - Session identifier
-   * @throws {SessionShareError} If removal fails persistently
+   * @throws {SessionShareError} `network` when offline or after the delay, or
+   *         another code if the removal fails
    */
   deleteSharedSession(sessionId: string): Promise<void>;
 }

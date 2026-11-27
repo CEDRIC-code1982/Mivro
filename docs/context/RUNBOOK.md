@@ -216,9 +216,11 @@ firebase deploy --only database
 Puis, sur deux appareils : créer un partage, le rejoindre par le lien, voir les positions en temps
 réel, **appuyer une seconde fois sur « Partager »** côté propriétaire puis côté invité (la share
 sheet se rouvre avec le même lien, sans alerte d'erreur), puis, **pendant que l'invité partage sa
-position**, réinitialiser côté propriétaire : la session doit disparaître de la console RTDB et
-aucun nœud `sessions/<id>` ne doit réapparaître après le point GPS suivant de l'invité, dont le
-bouton repasse à « Partager ma position ».
+position**, appuyer sur « Terminer la session » côté propriétaire (carte), puis « Terminer » :
+la session doit disparaître de la console RTDB et
+aucun nœud `sessions/<id>` ne doit réapparaître après le point GPS suivant de l'invité. L'invité
+voit l'alerte « Session terminée » (`share:ended`), son suivi s'arrête et sa copie locale de la
+session est vidée.
 
 | Chemin après redéploiement    | Accès                                                        |
 | ----------------------------- | ------------------------------------------------------------ |

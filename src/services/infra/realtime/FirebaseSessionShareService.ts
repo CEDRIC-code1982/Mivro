@@ -17,7 +17,9 @@
  *              - updateMidpoint: updates meta/midpoint + meta/midpointRadius
  *              - removeMember: removes members/{memberId} (GDPR, best-effort,
  *                never rejects)
- *              - delete: removes the whole sessions/{sessionId} node (GDPR)
+ *              - delete: removes the whole sessions/{sessionId} node (GDPR);
+ *                [MODIFIED] rejects with `network` when offline (`.info/connected`)
+ *                or when the server does not answer within DELETE_SESSION_TIMEOUT_MS
  *              - try/catch on every I/O (ERR-001), mapping → typed
  *                SessionShareError, crashReporter, LOG-001 logs
  *
@@ -64,6 +66,14 @@ const SESSIONS_NODE = 'sessions';
 const META_NODE = 'meta';
 /** Members sub-node */
 const MEMBERS_NODE = 'members';
+/** RTDB special path holding the client's connection state (boolean) */
+const CONNECTED_INFO_PATH = '.info/connected';
+/**
+ * [ADDED] Maximum wait for the server to acknowledge a session deletion. Offline (or on a stalled
+ * connection), RTDB queues `remove()` and its promise never settles: past this delay the deletion
+ * is reported as a `network` failure so the UI can leave its loading state.
+ */
+export const DELETE_SESSION_TIMEOUT_MS = 15_000;
 
 /**
  * Firebase implementation of the ISessionShareService port.
@@ -282,12 +292,33 @@ export class FirebaseSessionShareService implements ISessionShareService {
   /**
    * Deletes the whole shared session (GDPR — end of session).
    *
+   * [FIXED] Offline, RTDB queues `remove()` and its promise never settles. The connection state is
+   * read first (`.info/connected`): offline, the deletion is rejected right away with `network`,
+   * without queueing anything. Online, `remove()` races against {@link DELETE_SESSION_TIMEOUT_MS};
+   * past that delay it is rejected with `network` too (the removal may still be applied later, see
+   * the port's TSDoc).
+   *
    * @param sessionId - Session identifier
-   * @throws {SessionShareError} If removal fails persistently
+   * @throws {SessionShareError} `network` when offline or after the timeout, or the mapped
+   *         Firebase error if the removal fails
    */
   async deleteSharedSession(sessionId: string): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await remove(ref(this.db(), this.sessionPath(sessionId)));
+      const db = this.db();
+      // One-shot read: RNFirebase whitelists `.info/connected` as a ref path, and `get` is a single
+      // `once('value')` on it, which returns the client's current connection state.
+      const connected = await get(ref(db, CONNECTED_INFO_PATH));
+      if (connected.val() !== true) {
+        throw new SessionShareError('Offline, shared session not deleted', 'network');
+      }
+
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new SessionShareError('Shared session deletion timed out', 'network'));
+        }, DELETE_SESSION_TIMEOUT_MS);
+      });
+      await Promise.race([remove(ref(db, this.sessionPath(sessionId))), timeout]);
       console.log(
         `[INFO][FirebaseSessionShareService][deleteSharedSession][?][${this.timestamp()}] ` +
           'Shared session removed (GDPR)',
@@ -296,6 +327,11 @@ export class FirebaseSessionShareService implements ISessionShareService {
       const mapped = this.mapError(error, 'deleteSharedSession');
       this.report(mapped);
       throw mapped;
+    } finally {
+      // Cleared on every path: success, Firebase failure, offline and timeout.
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
     }
   }
 
