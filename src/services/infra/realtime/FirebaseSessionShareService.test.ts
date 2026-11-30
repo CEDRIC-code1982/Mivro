@@ -3,7 +3,7 @@
  * @description Unit tests for the FirebaseSessionShareService adapter (F5,
  *              modular API).
  *
- *              The base mock of @react-native-firebase/database comes from
+ *              The base mock of the `@react-native-firebase/database` module comes from
  *              jest.setup.js; here we grab references to the mocked functions
  *              and override them per test.
  *
@@ -14,19 +14,29 @@
  *              removeMember never rejecting (remove failure, crash reporter
  *              failure, Firebase not configured).
  *
+ *              [ADDED] Anonymous Auth: the identity port is a typed mock. Covers the sign-in
+ *              awaited before every database access, nothing read or written when it rejects
+ *              (`auth_unavailable`, not reported a second time), the `uid` stamped in every member
+ *              written and `ownerUid` in meta, the flattened multi-path keys of create, and the
+ *              subscription attached only once the identity is available.
+ *
  * @module services/infra/realtime/FirebaseSessionShareService.test
  */
 
 // [ADDED] F5 — FirebaseSessionShareService unit tests
 import { getApp } from '@react-native-firebase/app';
 import { get, getDatabase, onValue, ref, remove, update } from '@react-native-firebase/database';
-import { mock } from 'jest-mock-extended';
+import { mock, mockReset } from 'jest-mock-extended';
 import type { Coordinates } from '@entities/Location';
 import {
   SHARE_TTL_GUEST_MS,
   type SharedSession,
   type SharedSessionMember,
 } from '@entities/SharedSession';
+import {
+  AnonymousAuthError,
+  type IAnonymousAuthService,
+} from '@services/domain/auth/IAnonymousAuthService';
 import type { ICrashReporter } from '@services/domain/crash/ICrashReporter';
 import {
   DELETE_SESSION_TIMEOUT_MS,
@@ -44,6 +54,9 @@ const mockGet = get as jest.Mock;
 const NOW = 1_700_000_000_000;
 const SESSION_ID = 'session-001';
 const MEMBER_ID = '550e8400-e29b-41d4-a716-446655440000';
+const SECOND_MEMBER_ID = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+/** Anonymous identity returned by the mocked identity port */
+const UID = 'anon-uid-7f3c9e21';
 
 const validMember: SharedSessionMember = {
   memberId: MEMBER_ID,
@@ -98,8 +111,53 @@ const mockConnected = (connected: unknown, getMock: jest.Mock = mockGet): void =
   );
 };
 
+/**
+ * Lets every pending promise callback run (the subscription is attached after the identity
+ * promise resolves).
+ *
+ * @returns A promise resolved on the next macrotask
+ */
+const flushPromises = (): Promise<void> =>
+  new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+
+/**
+ * Builds a promise whose resolution is driven by the test.
+ *
+ * @returns The promise and its resolve / reject functions
+ */
+const deferred = <T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason: unknown) => void;
+} => {
+  let resolve: (value: T) => void = () => undefined;
+  let reject: (reason: unknown) => void = () => undefined;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
+
+/** Sign-in failure as thrown by the identity adapter */
+const authFailure = (): AnonymousAuthError =>
+  new AnonymousAuthError('Anonymous sign-in failed', 'auth_unavailable');
+
+/**
+ * Returns the payload of the first `update` call.
+ *
+ * @returns The object written by the adapter
+ */
+const firstUpdatePayload = (): Record<string, unknown> => {
+  const [, payload] = mockUpdate.mock.calls[0] ?? [];
+  return payload as Record<string, unknown>;
+};
+
 describe('FirebaseSessionShareService', () => {
   const crashReporter = mock<ICrashReporter>();
+  const authService = mock<IAnonymousAuthService>();
   let service: FirebaseSessionShareService;
 
   beforeEach(() => {
@@ -116,7 +174,10 @@ describe('FirebaseSessionShareService', () => {
     // Tests that read a session node override mockGet with mockResolvedValue.
     mockConnected(true);
 
-    service = new FirebaseSessionShareService(crashReporter);
+    mockReset(authService);
+    authService.ensureSignedIn.mockResolvedValue(UID);
+
+    service = new FirebaseSessionShareService(authService, crashReporter);
   });
 
   afterEach(() => {
@@ -125,26 +186,67 @@ describe('FirebaseSessionShareService', () => {
 
   // ─── createSharedSession ──────────────────────────────────
   describe('createSharedSession', () => {
-    it('writes meta + members at the session node WITHOUT touching participants', async () => {
+    it('writes meta + one flattened path per member WITHOUT touching participants', async () => {
       await service.createSharedSession(validSession, 'guest');
 
       expect(mockRef).toHaveBeenCalledWith({ __mockDatabase: true }, `sessions/${SESSION_ID}`);
-      const [, payload] = mockUpdate.mock.calls[0] ?? [];
-      // Only the meta + members keys are provided → update() does not replace participants.
-      expect(Object.keys(payload as object).sort()).toEqual(['members', 'meta']);
+      const payload = firstUpdatePayload();
+      // Only meta + members/{id} keys are provided → update() does not replace participants, and
+      // no `members` object is written (the rules grant no write at that level).
+      expect(Object.keys(payload).sort()).toEqual([`members/${MEMBER_ID}`, 'meta']);
       expect(payload).not.toHaveProperty('participants');
+      expect(payload).not.toHaveProperty('members');
     });
 
-    it('indexes members by memberId and strips the memberId from the value', async () => {
+    it('writes one flattened key per member', async () => {
+      const second: SharedSessionMember = {
+        ...validMember,
+        memberId: SECOND_MEMBER_ID,
+        displayName: 'Bob',
+      };
+
+      await service.createSharedSession(
+        { ...validSession, members: [validMember, second] },
+        'guest',
+      );
+
+      expect(Object.keys(firstUpdatePayload()).sort()).toEqual(
+        [`members/${MEMBER_ID}`, `members/${SECOND_MEMBER_ID}`, 'meta'].sort(),
+      );
+    });
+
+    it('writes meta alone when the session has no member', async () => {
+      await service.createSharedSession({ ...validSession, members: [] }, 'guest');
+
+      expect(Object.keys(firstUpdatePayload())).toEqual(['meta']);
+    });
+
+    it('strips the memberId from the value and stamps the creator uid on each member', async () => {
       await service.createSharedSession(validSession, 'guest');
 
-      const [, payload] = mockUpdate.mock.calls[0] ?? [];
-      const members = (payload as { members: Record<string, unknown> }).members;
-      expect(Object.keys(members)).toEqual([MEMBER_ID]);
-      expect(members[MEMBER_ID]).toEqual({
+      expect(firstUpdatePayload()[`members/${MEMBER_ID}`]).toEqual({
+        uid: UID,
         displayName: 'Alice',
         startLocation: { latitude: 48.8566, longitude: 2.3522, formattedAddress: '1 rue de Paris' },
       });
+    });
+
+    it('stamps the creator uid even on a member carrying another uid', async () => {
+      await service.createSharedSession(
+        { ...validSession, members: [{ ...validMember, uid: 'forged-uid' }] },
+        'guest',
+      );
+
+      expect(firstUpdatePayload()[`members/${MEMBER_ID}`]).toMatchObject({ uid: UID });
+    });
+
+    it('sets meta.ownerUid to the creator uid, over any value of the input meta', async () => {
+      await service.createSharedSession(
+        { ...validSession, meta: { ...validSession.meta, ownerUid: 'forged-uid' } },
+        'guest',
+      );
+
+      expect(firstUpdatePayload().meta).toEqual({ ...validSession.meta, ownerUid: UID });
     });
 
     it('returns the sessionId, deep link and expiresAt', async () => {
@@ -158,8 +260,39 @@ describe('FirebaseSessionShareService', () => {
     it('forces the ownerType argument into the persisted meta', async () => {
       await service.createSharedSession(validSession, 'account');
 
-      const [, payload] = mockUpdate.mock.calls[0] ?? [];
-      expect((payload as { meta: { ownerType: string } }).meta.ownerType).toBe('account');
+      expect(firstUpdatePayload().meta).toMatchObject({ ownerType: 'account' });
+    });
+
+    it('waits for the identity before touching the database', async () => {
+      await service.createSharedSession(validSession, 'guest');
+
+      const signInOrder = authService.ensureSignedIn.mock.invocationCallOrder[0] ?? Number.NaN;
+      const refOrder = mockRef.mock.invocationCallOrder[0] ?? Number.NaN;
+      expect(signInOrder).toBeLessThan(refOrder);
+      expect(authService.ensureSignedIn).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects with auth_unavailable and writes nothing when the sign-in fails', async () => {
+      authService.ensureSignedIn.mockRejectedValue(authFailure());
+
+      await expect(service.createSharedSession(validSession, 'guest')).rejects.toMatchObject({
+        name: 'SessionShareError',
+        code: 'auth_unavailable',
+      });
+      expect(mockRef).not.toHaveBeenCalled();
+      expect(mockUpdate).not.toHaveBeenCalled();
+      // Reported once, by the identity adapter, not again here.
+      expect(crashReporter.captureException).not.toHaveBeenCalled();
+    });
+
+    it('does NOT leak the uid into logs', async () => {
+      const logSpy = jest.spyOn(console, 'log');
+
+      await service.createSharedSession(validSession, 'guest');
+
+      const logged = logSpy.mock.calls.map((c) => c.join(' ')).join('\n');
+      expect(logged).toContain('Shared session created');
+      expect(logged).not.toContain(UID);
     });
 
     it('maps and reports a network error', async () => {
@@ -177,7 +310,7 @@ describe('FirebaseSessionShareService', () => {
 
   // ─── joinSharedSession ────────────────────────────────────
   describe('joinSharedSession', () => {
-    it('writes the member at members/{memberId} path', async () => {
+    it('writes the member with its uid at members/{memberId} path', async () => {
       await service.joinSharedSession(SESSION_ID, validMember);
 
       expect(mockRef).toHaveBeenCalledWith(
@@ -187,6 +320,7 @@ describe('FirebaseSessionShareService', () => {
       expect(mockUpdate).toHaveBeenCalledWith(
         { __mockRef: true, path: `sessions/${SESSION_ID}/members/${MEMBER_ID}` },
         {
+          uid: UID,
           displayName: 'Alice',
           startLocation: {
             latitude: 48.8566,
@@ -197,11 +331,44 @@ describe('FirebaseSessionShareService', () => {
       );
     });
 
+    it('stamps the current uid over any uid carried by the member', async () => {
+      await service.joinSharedSession(SESSION_ID, { ...validMember, uid: 'forged-uid' });
+
+      expect(firstUpdatePayload()).toMatchObject({ uid: UID });
+    });
+
     it('includes avatarId only when present', async () => {
       await service.joinSharedSession(SESSION_ID, { ...validMember, avatarId: 'fox' });
 
-      const [, payload] = mockUpdate.mock.calls[0] ?? [];
-      expect((payload as { avatarId?: string }).avatarId).toBe('fox');
+      expect(firstUpdatePayload().avatarId).toBe('fox');
+    });
+
+    it('waits for the identity before touching the database', async () => {
+      await service.joinSharedSession(SESSION_ID, validMember);
+
+      const signInOrder = authService.ensureSignedIn.mock.invocationCallOrder[0] ?? Number.NaN;
+      const refOrder = mockRef.mock.invocationCallOrder[0] ?? Number.NaN;
+      expect(signInOrder).toBeLessThan(refOrder);
+    });
+
+    it('rejects with auth_unavailable and writes nothing when the sign-in fails', async () => {
+      authService.ensureSignedIn.mockRejectedValue(authFailure());
+
+      await expect(service.joinSharedSession(SESSION_ID, validMember)).rejects.toMatchObject({
+        code: 'auth_unavailable',
+      });
+      expect(mockUpdate).not.toHaveBeenCalled();
+      expect(crashReporter.captureException).not.toHaveBeenCalled();
+    });
+
+    it('maps a sign-in failure to auth_unavailable even when its message says network', async () => {
+      authService.ensureSignedIn.mockRejectedValue(
+        new AnonymousAuthError('network request failed', 'auth_unavailable'),
+      );
+
+      await expect(service.joinSharedSession(SESSION_ID, validMember)).rejects.toMatchObject({
+        code: 'auth_unavailable',
+      });
     });
 
     it('maps and reports a permission error', async () => {
@@ -223,6 +390,39 @@ describe('FirebaseSessionShareService', () => {
 
       expect(mockRef).toHaveBeenCalledWith({ __mockDatabase: true }, `sessions/${SESSION_ID}`);
       expect(result).toEqual(validSession);
+    });
+
+    it('reads uid and ownerUid through when present', async () => {
+      const node = rawNode();
+      mockGet.mockResolvedValue({
+        val: () => ({
+          ...node,
+          meta: { ...(node.meta as object), ownerUid: UID },
+          members: {
+            [MEMBER_ID]: {
+              uid: UID,
+              displayName: validMember.displayName,
+              startLocation: validMember.startLocation,
+            },
+          },
+        }),
+      });
+
+      const result = await service.fetchSharedSession(SESSION_ID);
+
+      expect(result?.meta.ownerUid).toBe(UID);
+      expect(result?.members[0]?.uid).toBe(UID);
+    });
+
+    it('throws invalid_data when meta.ownerUid is an empty string', async () => {
+      const node = rawNode();
+      mockGet.mockResolvedValue({
+        val: () => ({ ...node, meta: { ...(node.meta as object), ownerUid: '' } }),
+      });
+
+      await expect(service.fetchSharedSession(SESSION_ID)).rejects.toMatchObject({
+        code: 'invalid_data',
+      });
     });
 
     it('re-injects the Firebase key as memberId on read', async () => {
@@ -284,6 +484,26 @@ describe('FirebaseSessionShareService', () => {
       expect(result?.members).toHaveLength(1);
     });
 
+    it('waits for the identity before reading', async () => {
+      mockGet.mockResolvedValue({ val: () => null });
+
+      await service.fetchSharedSession(SESSION_ID);
+
+      const signInOrder = authService.ensureSignedIn.mock.invocationCallOrder[0] ?? Number.NaN;
+      const getOrder = mockGet.mock.invocationCallOrder[0] ?? Number.NaN;
+      expect(signInOrder).toBeLessThan(getOrder);
+    });
+
+    it('rejects with auth_unavailable and reads nothing when the sign-in fails', async () => {
+      authService.ensureSignedIn.mockRejectedValue(authFailure());
+
+      await expect(service.fetchSharedSession(SESSION_ID)).rejects.toMatchObject({
+        code: 'auth_unavailable',
+      });
+      expect(mockGet).not.toHaveBeenCalled();
+      expect(crashReporter.captureException).not.toHaveBeenCalled();
+    });
+
     it('maps and reports a read error', async () => {
       mockGet.mockRejectedValue(new Error('client is offline'));
 
@@ -295,7 +515,7 @@ describe('FirebaseSessionShareService', () => {
 
   // ─── subscribeToSharedSession ─────────────────────────────
   describe('subscribeToSharedSession', () => {
-    it('subscribes on the session node and forwards a validated session', () => {
+    it('subscribes on the session node and forwards a validated session', async () => {
       mockOnValue.mockImplementation((_ref, onNext) => {
         onNext({ val: () => rawNode() });
         return jest.fn();
@@ -303,12 +523,13 @@ describe('FirebaseSessionShareService', () => {
       const onUpdate = jest.fn();
 
       service.subscribeToSharedSession(SESSION_ID, onUpdate);
+      await flushPromises();
 
       expect(mockRef).toHaveBeenCalledWith({ __mockDatabase: true }, `sessions/${SESSION_ID}`);
       expect(onUpdate).toHaveBeenCalledWith(validSession);
     });
 
-    it('forwards null when the node is absent', () => {
+    it('forwards null when the node is absent', async () => {
       mockOnValue.mockImplementation((_ref, onNext) => {
         onNext({ val: () => null });
         return jest.fn();
@@ -316,17 +537,19 @@ describe('FirebaseSessionShareService', () => {
       const onUpdate = jest.fn();
 
       service.subscribeToSharedSession(SESSION_ID, onUpdate);
+      await flushPromises();
 
       expect(onUpdate).toHaveBeenCalledWith(null);
     });
 
-    it('reports subscription (cancel-callback) errors to the crash reporter', () => {
+    it('reports subscription (cancel-callback) errors to the crash reporter', async () => {
       mockOnValue.mockImplementation((_ref, _onNext, onError) => {
         onError(new Error('permission denied'));
         return jest.fn();
       });
 
       service.subscribeToSharedSession(SESSION_ID, jest.fn());
+      await flushPromises();
 
       expect(crashReporter.captureException).toHaveBeenCalledWith(
         expect.objectContaining({ code: 'permission_denied' }),
@@ -334,11 +557,27 @@ describe('FirebaseSessionShareService', () => {
       );
     });
 
-    it('returns a working unsubscribe function', () => {
+    it('reports a failure to attach the listener, without throwing', async () => {
+      mockOnValue.mockImplementation(() => {
+        throw new Error('permission denied');
+      });
+
+      service.subscribeToSharedSession(SESSION_ID, jest.fn());
+      await flushPromises();
+
+      expect(crashReporter.captureException).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'permission_denied' }),
+        expect.objectContaining({ tags: { feature: 'share' } }),
+      );
+    });
+
+    it('returns a working unsubscribe function', async () => {
       const innerUnsub = jest.fn();
       mockOnValue.mockReturnValue(innerUnsub);
 
       const unsubscribe = service.subscribeToSharedSession(SESSION_ID, jest.fn());
+      await flushPromises();
+      unsubscribe();
       unsubscribe();
 
       expect(innerUnsub).toHaveBeenCalledTimes(1);
@@ -353,20 +592,95 @@ describe('FirebaseSessionShareService', () => {
         expect.objectContaining({ code: 'not_configured' }),
       );
     });
+
+    // ─── Deferred attachment (Anonymous Auth) ───────────────
+    describe('deferred attachment', () => {
+      it('attaches the listener only once the identity is available', async () => {
+        const signIn = deferred<string>();
+        authService.ensureSignedIn.mockReturnValue(signIn.promise);
+
+        service.subscribeToSharedSession(SESSION_ID, jest.fn());
+        await flushPromises();
+        expect(authService.ensureSignedIn).toHaveBeenCalledTimes(1);
+        expect(mockOnValue).not.toHaveBeenCalled();
+
+        signIn.resolve(UID);
+        await flushPromises();
+        expect(mockOnValue).toHaveBeenCalledTimes(1);
+      });
+
+      it('attaches nothing when unsubscribed before the identity is available', async () => {
+        const signIn = deferred<string>();
+        authService.ensureSignedIn.mockReturnValue(signIn.promise);
+
+        const unsubscribe = service.subscribeToSharedSession(SESSION_ID, jest.fn());
+        unsubscribe();
+        signIn.resolve(UID);
+        await flushPromises();
+
+        expect(mockOnValue).not.toHaveBeenCalled();
+      });
+
+      it('attaches nothing and only logs when the sign-in fails', async () => {
+        authService.ensureSignedIn.mockRejectedValue(authFailure());
+        const errorSpy = jest.spyOn(console, 'error');
+
+        expect(() => service.subscribeToSharedSession(SESSION_ID, jest.fn())).not.toThrow();
+        await flushPromises();
+
+        expect(mockOnValue).not.toHaveBeenCalled();
+        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('code: auth_unavailable'));
+        // The identity adapter has already reported the sign-in failure.
+        expect(crashReporter.captureException).not.toHaveBeenCalled();
+      });
+
+      it('stays silent when the sign-in fails after the unsubscription', async () => {
+        const signIn = deferred<string>();
+        authService.ensureSignedIn.mockReturnValue(signIn.promise);
+        const errorSpy = jest.spyOn(console, 'error');
+
+        const unsubscribe = service.subscribeToSharedSession(SESSION_ID, jest.fn());
+        unsubscribe();
+        signIn.reject(authFailure());
+        await flushPromises();
+
+        expect(errorSpy).not.toHaveBeenCalled();
+        expect(mockOnValue).not.toHaveBeenCalled();
+      });
+    });
   });
 
   // ─── updateMidpoint ───────────────────────────────────────
   describe('updateMidpoint', () => {
     const midpoint: Coordinates = { latitude: 48.85, longitude: 2.34 };
 
-    it('updates meta/midpoint + meta/midpointRadius on the meta path', async () => {
+    it('updates meta/midpoint + meta/midpointRadius on the meta path, nothing else', async () => {
       await service.updateMidpoint(SESSION_ID, midpoint, 1234);
 
       expect(mockRef).toHaveBeenCalledWith({ __mockDatabase: true }, `sessions/${SESSION_ID}/meta`);
+      // No ownerUid here: it is immutable and only written at creation.
       expect(mockUpdate).toHaveBeenCalledWith(
         { __mockRef: true, path: `sessions/${SESSION_ID}/meta` },
         { midpoint: { latitude: 48.85, longitude: 2.34 }, midpointRadius: 1234 },
       );
+    });
+
+    it('waits for the identity before touching the database', async () => {
+      await service.updateMidpoint(SESSION_ID, midpoint, 1234);
+
+      const signInOrder = authService.ensureSignedIn.mock.invocationCallOrder[0] ?? Number.NaN;
+      const refOrder = mockRef.mock.invocationCallOrder[0] ?? Number.NaN;
+      expect(signInOrder).toBeLessThan(refOrder);
+    });
+
+    it('rejects with auth_unavailable and writes nothing when the sign-in fails', async () => {
+      authService.ensureSignedIn.mockRejectedValue(authFailure());
+
+      await expect(service.updateMidpoint(SESSION_ID, midpoint, 1234)).rejects.toMatchObject({
+        code: 'auth_unavailable',
+      });
+      expect(mockUpdate).not.toHaveBeenCalled();
+      expect(crashReporter.captureException).not.toHaveBeenCalled();
     });
 
     it('does NOT leak raw coordinates into logs (RGPD)', async () => {
@@ -393,9 +707,10 @@ describe('FirebaseSessionShareService', () => {
   // ─── removeMember ─────────────────────────────────────────
   describe('removeMember', () => {
     const memberPath = `sessions/${SESSION_ID}/members/${MEMBER_ID}`;
+    let warnSpy: jest.SpyInstance;
 
     beforeEach(() => {
-      jest.spyOn(console, 'warn').mockImplementation();
+      warnSpy = jest.spyOn(console, 'warn').mockImplementation();
     });
 
     it('removes only the members/{memberId} node (GDPR)', async () => {
@@ -406,6 +721,24 @@ describe('FirebaseSessionShareService', () => {
       expect(mockRemove).toHaveBeenCalledWith({ __mockRef: true, path: memberPath });
       expect(mockUpdate).not.toHaveBeenCalled();
       expect(crashReporter.captureException).not.toHaveBeenCalled();
+    });
+
+    it('waits for the identity before removing', async () => {
+      await service.removeMember(SESSION_ID, MEMBER_ID);
+
+      const signInOrder = authService.ensureSignedIn.mock.invocationCallOrder[0] ?? Number.NaN;
+      const removeOrder = mockRemove.mock.invocationCallOrder[0] ?? Number.NaN;
+      expect(signInOrder).toBeLessThan(removeOrder);
+    });
+
+    it('resolves without removing nor reporting when the sign-in fails', async () => {
+      authService.ensureSignedIn.mockRejectedValue(authFailure());
+
+      await expect(service.removeMember(SESSION_ID, MEMBER_ID)).resolves.toBeUndefined();
+
+      expect(mockRemove).not.toHaveBeenCalled();
+      expect(crashReporter.captureException).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('code: auth_unavailable'));
     });
 
     it('resolves and reports when remove() rejects', async () => {
@@ -450,7 +783,7 @@ describe('FirebaseSessionShareService', () => {
 
     it('resolves on failure without a crash reporter', async () => {
       mockRemove.mockRejectedValue(new Error('permission denied'));
-      const bare = new FirebaseSessionShareService();
+      const bare = new FirebaseSessionShareService(authService);
 
       await expect(bare.removeMember(SESSION_ID, MEMBER_ID)).resolves.toBeUndefined();
     });
@@ -475,6 +808,26 @@ describe('FirebaseSessionShareService', () => {
       const getOrder = mockGet.mock.invocationCallOrder[0] ?? Number.NaN;
       const removeOrder = mockRemove.mock.invocationCallOrder[0] ?? Number.NaN;
       expect(getOrder).toBeLessThan(removeOrder);
+    });
+
+    it('waits for the identity before reading the connection state', async () => {
+      await service.deleteSharedSession(SESSION_ID);
+
+      const signInOrder = authService.ensureSignedIn.mock.invocationCallOrder[0] ?? Number.NaN;
+      const getOrder = mockGet.mock.invocationCallOrder[0] ?? Number.NaN;
+      expect(signInOrder).toBeLessThan(getOrder);
+    });
+
+    it('rejects with auth_unavailable, reads and removes nothing when the sign-in fails', async () => {
+      authService.ensureSignedIn.mockRejectedValue(authFailure());
+
+      await expect(service.deleteSharedSession(SESSION_ID)).rejects.toMatchObject({
+        name: 'SessionShareError',
+        code: 'auth_unavailable',
+      });
+      expect(mockGet).not.toHaveBeenCalled();
+      expect(mockRemove).not.toHaveBeenCalled();
+      expect(crashReporter.captureException).not.toHaveBeenCalled();
     });
 
     it('maps and reports a removal error', async () => {
@@ -553,8 +906,8 @@ describe('FirebaseSessionShareService', () => {
             return error;
           },
         );
-        // The deadline is armed after the `.info/connected` read resolves: let it run first,
-        // otherwise the clock would advance before the timer exists.
+        // The deadline is armed after the sign-in and the `.info/connected` read resolve: let
+        // them run first, otherwise the clock would advance before the timer exists.
         for (
           let hop = 0;
           hop < MAX_MICROTASK_HOPS && mockRemove.mock.calls.length === 0;
@@ -605,6 +958,15 @@ describe('FirebaseSessionShareService', () => {
         });
         expect(jest.getTimerCount()).toBe(0);
       });
+
+      it('arms no timer when the sign-in fails', async () => {
+        authService.ensureSignedIn.mockRejectedValue(authFailure());
+
+        await expect(service.deleteSharedSession(SESSION_ID)).rejects.toMatchObject({
+          code: 'auth_unavailable',
+        });
+        expect(jest.getTimerCount()).toBe(0);
+      });
     });
   });
 
@@ -640,7 +1002,7 @@ describe('FirebaseSessionShareService', () => {
   // ─── without crash reporter ───────────────────────────────
   describe('without crash reporter', () => {
     it('does not throw when crashReporter is undefined', async () => {
-      const bare = new FirebaseSessionShareService();
+      const bare = new FirebaseSessionShareService(authService);
 
       await expect(bare.deleteSharedSession(SESSION_ID)).resolves.toBeUndefined();
     });
@@ -680,6 +1042,8 @@ describe('FirebaseSessionShareService db() — EU FIREBASE_DATABASE_URL defined'
     const config = require('react-native-config') as { FIREBASE_DATABASE_URL: string };
     const original = config.FIREBASE_DATABASE_URL;
     config.FIREBASE_DATABASE_URL = EU_DATABASE_URL;
+    const euAuthService = mock<IAnonymousAuthService>();
+    euAuthService.ensureSignedIn.mockResolvedValue(UID);
 
     try {
       await jest.isolateModulesAsync(async () => {
@@ -708,7 +1072,7 @@ describe('FirebaseSessionShareService db() — EU FIREBASE_DATABASE_URL defined'
             FirebaseSessionShareService: typeof FirebaseSessionShareService;
           };
 
-        await new ServiceEu().deleteSharedSession(SESSION_ID);
+        await new ServiceEu(euAuthService).deleteSharedSession(SESSION_ID);
 
         expect(getDatabaseEu).toHaveBeenCalledWith(appHandle, EU_DATABASE_URL);
       });

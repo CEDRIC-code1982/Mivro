@@ -6,13 +6,17 @@
  *              1. fetches the shared session (`ISessionShareService` port)
  *              2. **checks eligibility** (not found, expired, closed, full) through the
  *                 shared pure rules of `joinEligibility` (also used by `checkEligibility`)
- *              3. adds the current user as a `member` (start point)
+ *              3. adds the current user as a `member` (start point), unless
+ *                 already present
  *              4. **re-reads the real roster** (anti "lost update" on concurrent
  *                 join); if the session is gone by then, removes the member
- *                 just written and throws `not_found`; otherwise recomputes the
- *                 midpoint (`CalculateMidpointUseCase`) from the
- *                 `members[].startLocation` and writes it into the meta
- *              5. returns the up-to-date shared session (the presentation
+ *                 just written (new member only) and throws `not_found`
+ *              5. recomputes the midpoint (`CalculateMidpointUseCase`) from the
+ *                 `members[].startLocation` and writes it into the meta; if
+ *                 that write fails, re-reads the session: gone → same removal
+ *                 and `not_found` as step 4; still there (or re-read failed) →
+ *                 rethrows the original `updateMidpoint` error
+ *              6. returns the up-to-date shared session (the presentation
  *                 switches the local session to "shared" mode)
  *
  *              The midpoint recomputation reuses `CalculateMidpointUseCase`:
@@ -112,8 +116,11 @@ export class JoinSessionUseCase {
    * @returns Up-to-date shared session (with the new member + midpoint)
    * @throws {SessionShareError} `not_found` if not found (including when the
    *         session is deleted between the first read and the re-read after
-   *         the member write), `expired` if expired, `closed` if closed,
-   *         `full` if full, or an error propagated from the port
+   *         the member write, or before the midpoint write: a failed
+   *         `updateMidpoint` followed by a `null` re-read), `expired` if
+   *         expired, `closed` if closed, `full` if full, or an error
+   *         propagated from the port (a failed `updateMidpoint` on a session
+   *         that still exists, or whose re-read fails, rethrows its own error)
    */
   async execute(input: JoinSessionInput): Promise<SharedSession> {
     const { sessionId, member } = input;
@@ -160,27 +167,42 @@ export class JoinSessionUseCase {
     //    a new member only: an already-present member was not written by this
     //    call, so there is nothing of ours to remove. `removeMember` never
     //    rejects, so the guest always gets `not_found`.
-    //    Residual window, not closable without a transaction nor Auth: a
-    //    deletion landing between this re-read and `updateMidpoint` below.
+    //    [MODIFIED] A deletion landing between this re-read and
+    //    `updateMidpoint` below is no longer a residual window: since ADR-017,
+    //    the RTDB rules require a complete `meta` (five fields, `ownerUid`
+    //    included) on every `meta` write, so `updateMidpoint` on a deleted
+    //    session cannot recreate it and is refused. That failure triggers the
+    //    same cleanup (step 5).
     //    A re-read that fails (network) instead of returning `null` still
     //    propagates the port error: the session exists, there is no orphan.
     const refreshed = await this.shareService.fetchSharedSession(sessionId);
     if (refreshed === null) {
-      if (!alreadyMember) {
-        await this.shareService.removeMember(sessionId, member.memberId);
-      }
-      console.warn(
-        `[WARN][JoinSessionUseCase][execute][?][${new Date().toISOString().slice(11, 19)}] ` +
-          `Shared session deleted while joining | memberRemoved: ${!alreadyMember}`,
-      );
-      throw new SessionShareError('Shared session deleted while joining', 'not_found');
+      return this.abortDeletedSessionJoin(sessionId, member.memberId, alreadyMember);
     }
 
     // 5. Recompute the midpoint from the real members' start points.
     const result = this.calculateMidpointUseCase.execute({
       participants: refreshed.members.map(toSyntheticParticipant),
     });
-    await this.shareService.updateMidpoint(sessionId, result.midpoint, result.radius);
+    // [ADDED] ADR-017: on a session deleted after the re-read above, the rules refuse this write
+    //    (incomplete `meta`). Whatever the error code, we re-read the session: `null` → same
+    //    cleanup and `not_found` as step 4; a session that still exists, or a re-read that fails
+    //    itself → the ORIGINAL error is rethrown (the session exists or we cannot tell: no orphan
+    //    to clean up).
+    try {
+      await this.shareService.updateMidpoint(sessionId, result.midpoint, result.radius);
+    } catch (updateError: unknown) {
+      let reread: SharedSession | null;
+      try {
+        reread = await this.shareService.fetchSharedSession(sessionId);
+      } catch {
+        throw updateError;
+      }
+      if (reread === null) {
+        return this.abortDeletedSessionJoin(sessionId, member.memberId, alreadyMember);
+      }
+      throw updateError;
+    }
 
     console.log(
       `[INFO][JoinSessionUseCase][execute][?][${new Date().toISOString().slice(11, 19)}] ` +
@@ -196,6 +218,33 @@ export class JoinSessionUseCase {
         midpointRadius: result.radius,
       },
     };
+  }
+
+  /**
+   * [ADDED] Ends a join whose session was deleted meanwhile (steps 4 and 5 of `execute`): removes
+   * the member node just written, for a new member only (an already-present member was not written
+   * by this call), then throws `not_found`. `removeMember` never rejects, so the guest always gets
+   * `not_found`. The log carries no personal data.
+   *
+   * @param sessionId - Shared session id
+   * @param memberId - Id of the joining member
+   * @param alreadyMember - Whether the member was already in the roster before this join
+   * @returns Never returns
+   * @throws {SessionShareError} Always, with the `not_found` code
+   */
+  private async abortDeletedSessionJoin(
+    sessionId: string,
+    memberId: string,
+    alreadyMember: boolean,
+  ): Promise<never> {
+    if (!alreadyMember) {
+      await this.shareService.removeMember(sessionId, memberId);
+    }
+    console.warn(
+      `[WARN][JoinSessionUseCase][execute][?][${new Date().toISOString().slice(11, 19)}] ` +
+        `Shared session deleted while joining | memberRemoved: ${!alreadyMember}`,
+    );
+    throw new SessionShareError('Shared session deleted while joining', 'not_found');
   }
 
   /**

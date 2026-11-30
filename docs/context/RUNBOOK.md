@@ -248,6 +248,49 @@ côté invité, et vérifier que le midpoint est recalculé et affiché chez les
 | --------------------------- | ----------------------------------------------------------------------------- |
 | `/sessions/$sessionId/meta` | écriture seulement si `createdAt`, `expiresAt`, `ownerType`, `status` restent |
 
+### ⏳ Anonymous Auth : fournisseur, build natif, vidage, règles (branche `fix/anonymous-auth`, 2026-11-30)
+
+Les règles exigent désormais une identité anonyme Firebase (ADR-017) : lecture `auth != null`,
+`meta.ownerUid` et champ `uid` dans chaque membre et participant. Ce déploiement **remplace** les
+deux redéploiements ⏳ ci-dessus : `database.rules.json` les contient. `@react-native-firebase/auth`
+est déjà ajouté (liste autorisée, `npm install`, `pod install`, relock : fait le 2026-11-30).
+
+**L'ordre compte.** Les règles refusent tout client non connecté : un build sans l'authentification
+perd l'accès à la base dès le déploiement (pas d'utilisateur en production, rupture acceptée).
+
+1. **Activer le fournisseur Anonyme** — console Firebase, projet `mivro-40125`, connecté avec le
+   compte `cedric.pineau007` : **Authentication** (bouton « Commencer » si c'est la première
+   fois) → onglet **Sign-in method** → **Anonyme** → activer → **Enregistrer**. Sans cette étape,
+   `signInAnonymously` est refusé et tout le partage affiche « Connexion au service … impossible ».
+2. **Build natif** avec l'authentification, sur chaque appareil de test (une fois la branche
+   fusionnée) :
+
+   ```bash
+   npm run ios
+   npx react-native run-android
+   ```
+
+3. **Vider `sessions`** — console Firebase → **Realtime Database** → **Données** → nœud
+   `sessions` → supprimer. Les sessions écrites avant n'ont ni `ownerUid` ni `uid` : plus personne
+   ne pourrait les modifier ni les supprimer sous les nouvelles règles.
+4. **Déployer les règles** :
+
+   ```bash
+   firebase deploy --only database
+   ```
+
+5. **Vérifier sur deux appareils** (liste « Anonymous Auth » de « Vérifs device » plus bas) :
+   créer, partager, rejoindre, suivre, terminer ; puis l'échec d'authentification en mode avion.
+
+| Chemin après redéploiement                      | Accès                                                                                      |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `/sessions/$sessionId` (lecture)                | tout utilisateur connecté                                                                  |
+| `/sessions/$sessionId` (écriture)               | suppression seulement, par le propriétaire (`meta.ownerUid`)                               |
+| `/sessions/$sessionId/meta`                     | tout connecté, cinq champs immuables (dont `ownerUid`) ; `midpoint` seul modifiable        |
+| `/sessions/$sessionId/{members,participants}/…` | création sous son `uid`, modification par cet `uid`, suppression aussi par le propriétaire |
+
+Détail par appel client et risques restants : `database.rules.README.md`.
+
 ### ⏳ Reste à faire
 
 Rebuild natif — `react-native-config` lit `.env` au moment du build, pas au reload Metro.
@@ -409,7 +452,9 @@ Prérequis : **Google Play Console (25 $ une fois)**.
    `android/app/google-services.json` et `ios/Mivro/GoogleService-Info.plist`.
    ✅ Vérifiés présents et référencés le 2026-08-24 — voir « Configuration Firebase ».
 2. `.env` contient `FIREBASE_DATABASE_URL=https://mivro-40125-default-rtdb.europe-west1.firebasedatabase.app/`.
-3. **Déployer les bonnes règles RTDB** (⚠️ pas les règles all-deny) :
+3. **Déployer les bonnes règles RTDB** (⚠️ pas les règles all-deny), après avoir activé le
+   fournisseur **Anonyme** et installé un build avec l'authentification (ordre : « Anonymous
+   Auth » plus haut) :
    ```bash
    firebase use mivro-40125
    firebase deploy --only database        # publie database.rules.json
@@ -443,6 +488,28 @@ Prérequis : **Google Play Console (25 $ une fois)**.
       jonction → adresse en anglais.
 - [ ] Après « Terminer la session » (propriétaire) ou une fin vue par l'invité → la Carte affiche
       « Aucune session active » (et non « Calcul en attente »).
+
+### Anonymous Auth (`fix/anonymous-auth`, 2026-11-30)
+
+Après le déploiement ci-dessus (fournisseur, build, vidage, règles), sur deux appareils :
+
+- [ ] **Créer** une session et la **partager** (propriétaire) → dans la console RTDB, `meta`
+      porte `ownerUid` et chaque membre porte `uid` ; **Authentication → Users** liste un
+      utilisateur anonyme.
+- [ ] **Rejoindre** par le lien (invité) → le midpoint est recalculé chez les deux, sans
+      `permission_denied`.
+- [ ] **Suivre** : partager sa position des deux côtés → chaque marqueur bouge chez l'autre ;
+      `participants/<id>` porte `uid`.
+- [ ] **Terminer** la session (propriétaire, bouton « Terminer la session ») → le nœud
+      `sessions/<id>` disparaît, l'invité voit « Session terminée ».
+- [ ] **Échec d'authentification** : sur une installation **neuve** (l'identité anonyme est
+      gardée d'un lancement à l'autre ; une fois créée, le mode avion donne une erreur réseau, pas
+      celle-ci), mode avion, ouvrir un lien d'invitation → la vérification échoue en silence et
+      le choix du point de départ s'affiche (fail-open) → saisir une adresse, « Rejoindre » →
+      « Connexion au service de partage impossible. Vérifie ta connexion et réessaie. » avec
+      « Réessayer » ; couper le mode avion, « Réessayer » → la jonction passe.
+- [ ] Téléphone en **anglais** : même cas → « Could not connect to the sharing service. Check
+      your connection and try again. »
 
 ### Filet RGPD (avant la beta, pas avant les tests)
 

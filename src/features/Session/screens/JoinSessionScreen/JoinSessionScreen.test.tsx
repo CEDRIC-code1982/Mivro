@@ -101,6 +101,9 @@ jest.mock('react-i18next', () => {
       'errors.not_found': 'Cette session est introuvable.',
       'errors.closed': 'Cette session est terminée.',
       'errors.full': 'Cette session est complète (5 participants maximum).',
+      // [ADDED] Anonymous Auth — same text as the fr catalogue (share.json)
+      'errors.auth_unavailable':
+        'Connexion au service de partage impossible. Vérifie ta connexion et réessaie.',
       'errors.unknown': 'Une erreur inattendue est survenue.',
       'autocomplete.useGps': 'Utiliser ma position',
       'autocomplete.addressLabel': 'Adresse',
@@ -581,6 +584,21 @@ describe('JoinSessionScreen', () => {
       const { getByText } = renderAndJoin();
 
       await waitFor(() => expect(getByText('Cette session est introuvable.')).toBeTruthy());
+    });
+
+    // [ADDED] Anonymous Auth — sign-in failure at join time
+    it('shows the translated auth_unavailable message with "Try again", not the raw key', async () => {
+      mockJoin.mockResolvedValue(false);
+      mockErrorCode = 'auth_unavailable';
+      const { getByTestId, getByText, queryByText } = renderAndJoin();
+
+      await waitFor(() => expect(getByTestId('join-screen-error')).toBeTruthy());
+      expect(
+        getByText('Connexion au service de partage impossible. Vérifie ta connexion et réessaie.'),
+      ).toBeTruthy();
+      expect(queryByText('errors.auth_unavailable')).toBeNull();
+      expect(queryByText('Une erreur inattendue est survenue.')).toBeNull();
+      expect(getByTestId('join-btn-retry')).toBeTruthy();
     });
 
     it('falls back to the unknown message when errorCode is null', async () => {

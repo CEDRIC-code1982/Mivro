@@ -1,7 +1,59 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-11-30 (finitions F5 : brouillon vide sur la Carte, langue du géocodage inversé, jonction vérifiée avant le choix du point de départ).
+> Dernière mise à jour : 2026-11-30 (Firebase Anonymous Auth : identité anonyme paresseuse, champ `uid` et `meta.ownerUid`, règles RTDB durcies, ADR-017).
+
+## Firebase Anonymous Auth (2026-11-30, branche `fix/anonymous-auth`)
+
+Item P2 du TODO (« Firebase Anonymous Auth »). Dix décisions validées par Cédric le 2026-11-30
+(« on suit tes recos »), consignées dans **ADR-017**.
+
+- **Port et adapter** : `IAnonymousAuthService` (`services/domain/auth/`, erreur typée
+  `AnonymousAuthError`, code `auth_unavailable`) et `FirebaseAnonymousAuthService`
+  (`services/infra/auth/`, `@react-native-firebase/auth`, API modulaire). `ensureSignedIn()`
+  réutilise `auth.currentUser`, sinon `signInAnonymously` ; une seule connexion en vol, libérée
+  une fois réglée (après un échec, l'essai suivant repart : « Réessayer » fonctionne) ; `uid`
+  validé par Zod ; jamais loggé.
+- **Connexion paresseuse** : une instance au container (`anonymousAuthService`), injectée dans
+  `FirebaseRealtimeService` et `FirebaseSessionShareService`, qui l'appellent avant chaque accès
+  RTDB. Aucun appel au démarrage. Les abonnements construisent la référence tout de suite, mais
+  n'attachent le listener qu'une fois l'identité obtenue (désabonnement avant : attachement
+  annulé).
+- **Données** : champ `uid` dans chaque membre et participant écrit (clés inchangées), y compris
+  l'écriture différée `onDisconnect` ; `meta.ownerUid` à la création ; les membres écrits par le
+  propriétaire portent son `uid`. Schémas Zod de lecture étendus (`uid`, `ownerUid` optionnels).
+- **`leaveSession`** annule l'`onDisconnect` avant `remove()` ; une annulation en échec est
+  remontée, la suppression est tentée quand même.
+- **Erreurs** : `auth_unavailable` ajouté à `RealtimeErrorCode` et `SessionShareErrorCode`
+  (non reporté une seconde fois, l'adapter d'identité l'a déjà fait) ; clés
+  `realtime:errors.auth_unavailable`, `share:errors.auth_unavailable` et
+  `share:end.errors.auth_unavailable` (FR + EN), affichées par les écrans d'erreur existants.
+- **Règles** (`database.rules.json`) : lecture `auth != null` ; niveau session limité à la
+  suppression par `meta.ownerUid` (ou session absente) ; `ownerUid` exigé et immuable dans
+  `meta` ; membres et participants : création sous son `uid`, modification par cet `uid`,
+  suppression aussi par le propriétaire ; `uid` exigé et immuable. Ferme « supprimer puis
+  recréer » pour tout autre que le propriétaire. Table appel client → règle et risques restants
+  dans `database.rules.README.md`.
+- **Dépendance** : `@react-native-firebase/auth` ajoutée par Cédric (liste autorisée,
+  `npm install`, `pod install`, relock, 2026-11-30).
+- **Complément après revue (2026-11-30)** : `JoinSessionUseCase` met `updateMidpoint` (étape 5)
+  sous try/catch. Depuis ADR-017, `meta/.write` exige cinq champs dont `ownerUid` : une session
+  supprimée entre la relecture et `updateMidpoint` ne recrée plus de `meta`, l'écriture est
+  refusée, et le nœud membre de l'invité (son adresse exacte) restait en base. En cas d'échec,
+  quel que soit le code, le use case relit la session : `null` → `removeMember` best-effort pour
+  un nouveau membre puis `not_found` (même sortie qu'à l'étape 4, factorisée dans
+  `abortDeletedSessionJoin`) ; session présente ou relecture en échec → erreur d'origine relancée.
+  Nouvelle suite `src/i18n/locales.errorCodes.test.ts` : chaque code d'erreur a sa clé FR et EN
+  dans `share.errors`, `realtime.errors` et `share.end.errors` (pour ce dernier, les seuls codes
+  que la fin de session peut afficher). Ces clés sont construites dynamiquement, le lint ne les
+  voit pas.
+- Tests : 1651 → 1804, 96 → 98 suites (`FirebaseAnonymousAuthService.test.ts`, 16 tests ;
+  `locales.errorCodes.test.ts` ; `databaseRules.test.ts` 8 → 20 ; adapters RTDB, entités,
+  container, `JoinSessionUseCase`, `JoinSessionScreen`).
+- TODO : item coché ; deux items P3 ajoutés (abonnement dont la connexion anonyme échoue, jamais
+  rattaché et sans retour à l'UI ; index `memberUids` pour réserver `meta.midpoint` aux membres).
+- Reste à Cédric (RUNBOOK, « Anonymous Auth ») : activer le fournisseur Anonyme, build natif,
+  vider `sessions`, `firebase deploy --only database`, puis vérifs sur deux appareils.
 
 ## Finitions F5 (2026-11-30, branche `fix/finitions-f5`)
 
@@ -800,20 +852,20 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 
 ## Métriques actuelles (mesurées le 2026-11-30 pour les tests, le 2026-09-26 pour le reste)
 
-| Métrique                           | Valeur                                                            |
-| ---------------------------------- | ----------------------------------------------------------------- |
-| Fichiers code (`src/`, hors tests) | 124                                                               |
-| Suites de tests                    | 96                                                                |
-| Tests (cas) — `npm run check`      | 1651                                                              |
-| Entités core                       | 9                                                                 |
-| Ports                              | 9 (+`IBiometricService`)                                          |
-| Use cases                          | 9                                                                 |
-| Adapters infrastructure            | 9 (+`KeychainBiometricService`) (+2 placeholders : eta/analytics) |
-| Stores Zustand                     | 5                                                                 |
-| Hooks custom                       | 12 (+`useBiometricLock`)                                          |
-| Atoms / Molecules / Templates      | 5 / 13 / 1 (+`BiometricLockScreen`)                               |
-| Écrans                             | 6                                                                 |
-| Namespaces i18n × langues          | 10 × 2 (FR/EN) (+`biometric`)                                     |
+| Métrique                           | Valeur                                                                 |
+| ---------------------------------- | ---------------------------------------------------------------------- |
+| Fichiers code (`src/`, hors tests) | 124                                                                    |
+| Suites de tests                    | 98                                                                     |
+| Tests (cas) — `npm run check`      | 1804                                                                   |
+| Entités core                       | 9                                                                      |
+| Ports                              | 10 (+`IAnonymousAuthService`, 2026-11-30)                              |
+| Use cases                          | 9                                                                      |
+| Adapters infrastructure            | 10 (+`FirebaseAnonymousAuthService`) (+2 placeholders : eta/analytics) |
+| Stores Zustand                     | 5                                                                      |
+| Hooks custom                       | 12 (+`useBiometricLock`)                                               |
+| Atoms / Molecules / Templates      | 5 / 13 / 1 (+`BiometricLockScreen`)                                    |
+| Écrans                             | 6                                                                      |
+| Namespaces i18n × langues          | 10 × 2 (FR/EN) (+`biometric`)                                          |
 
 > F8 : +port `IBiometricService` (adapter `KeychainBiometricService`, infra/security), +store flag `usePreferencesStore.biometricEnabled`, +hook `useBiometricLock`, +molecule `BiometricLockScreen`, +gate `BiometricLockGate` dans `App.tsx`, +namespace i18n `biometric`. (F5 avait ajouté `SharedSession`, `ISessionShareService`/`FirebaseSessionShareService`, `ShareSession`/`JoinSession`, `useSharedSessionStore`, `useSessionShare` & `useSharedSessionSync`, `JoinSessionScreen`, `navigation/linking.ts`, namespace `share`.) Restent vides : `infrastructure/{eta,analytics}/`.
 > Coverage F8 (review) : core / infra / presentation au-dessus des seuils CI (core 90 / infra 70 / presentation 50 / global 70).
@@ -857,3 +909,5 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 - **Auth biométrique via relecture d'un secret sentinelle (F8)** : il n'y a pas d'API « authentifie-moi » pure dans keychain ; on **pose** une valeur sentinelle protégée biométrie (`setGenericPassword` à l'activation) et on la **relit** (`getGenericPassword`) pour déclencher le prompt natif — succès = valeur relue conforme. La sentinelle n'a aucune valeur secrète métier et n'est **jamais loggée** (LOG-001). `disableLock` (`resetGenericPassword`) doit être **idempotent et best-effort** (ne jamais throw) pour ne pas casser le flux de désactivation/échappatoire.
 - **Prompt biométrique différé jusqu'au type connu (F8)** : tirer l'auto-prompt au montage de l'écran de verrouillage **avant** d'avoir résolu `getSupportedType()` affiche le libellé générique (« la biométrie ») au lieu de « Face ID »/« Touch ID ». Différer le 1er prompt jusqu'à `supportedType !== null`. Si aucun type ne se résout, c'est le hook qui auto-désactive le verrou (anti-lockout) — pas d'auto-prompt à tirer.
 - **Un composant de feature fixe la feature de l'écran qui l'utilise (F5, 2026-11-26)** : `no-cross-feature-private-import` interdit d'importer le composant d'une autre feature, mais pas ses hooks (J-016). Un écran qui a besoin d'`AddressAutocomplete` (Session) et des hooks de Sharing vit donc dans Session. Après un déplacement, chercher l'ancien chemin dans les docs de contexte, y compris l'arborescence en bloc de code, que `docclaims` ne lit pas (J-069).
+- **`onDisconnect` armé sur un nœud encore absent (Anonymous Auth, 2026-11-30)** : les règles vérifient l'écriture différée dès qu'elle est armée. Au premier `publishLocation`, le nœud participant n'existe pas encore : `onDisconnect(ref).update({ isOnline: false })` seul serait refusé (`.validate` exige `uid`, et un nœud neuf doit porter `newData.uid === auth.uid`). L'écriture différée porte donc `uid` elle aussi.
+- **Promesse partagée libérée hors du `finally` (Anonymous Auth, 2026-11-30)** : dans `FirebaseAnonymousAuthService.ensureSignedIn`, la connexion en vol est libérée par `attempt.then(release, release)`, pas par un `finally` de la fonction asynchrone. Un `throw` synchrone avant le premier `await` exécuterait ce `finally` **avant** l'affectation de `this.pending`, et une promesse rejetée resterait en cache pour toujours (« Réessayer » bloqué).

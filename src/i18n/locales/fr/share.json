@@ -57,6 +57,7 @@
       "not_configured": "Le partage n'est pas disponible : la session n'a pas pu être terminée.",
       "network": "Connexion perdue : la session n'a pas pu être terminée. Vérifie ta connexion et réessaie.",
       "permission_denied": "Accès refusé : la session n'a pas pu être terminée.",
+      "auth_unavailable": "Connexion au service de partage impossible : la session n'a pas pu être terminée. Vérifie ta connexion et réessaie.",
       "unknown": "La session n'a pas pu être terminée. Réessaie."
     }
   },
@@ -69,6 +70,7 @@
     "full": "Cette session est complète (5 participants maximum).",
     "network": "Connexion perdue. Vérifie ta connexion internet.",
     "permission_denied": "Accès refusé au service de partage.",
+    "auth_unavailable": "Connexion au service de partage impossible. Vérifie ta connexion et réessaie.",
     "invalid_data": "Données de session invalides reçues.",
     "no_user": "Tu dois être connecté pour rejoindre une session.",
     "unknown": "Une erreur inattendue est survenue."

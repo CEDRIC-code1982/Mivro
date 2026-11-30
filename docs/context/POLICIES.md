@@ -93,13 +93,14 @@ Lib background (V1) : react-native-background-geolocation
 - **Projet** : `mivro-40125` — Realtime Database région **europe-west1** (EU → RGPD OK).
 - **URL** : `https://mivro-40125-default-rtdb.europe-west1.firebasedatabase.app/` exposée via `FIREBASE_DATABASE_URL` (`.env` / `.env.example`, typée `react-native-config`). **Publique, pas un secret.**
 - ⚠️ Une instance RTDB **hors `us-central1`** exige l'URL explicite : `FirebaseRealtimeService.db()` fait `getDatabase(getApp(), url)` (fallback `getDatabase(getApp())` si vide).
-- **Rules** : `database.rules.json` (+ `database.rules.README.md`) ; `firebase.json` → `database.rules.json`. Racine fermée, `sessions/$sessionId/participants/$participantId` validés (MVP sans auth, `$sessionId` = UUID ; durcissement futur = Firebase Anonymous Auth).
+- **Rules** : `database.rules.json` (+ `database.rules.README.md`) ; `firebase.json` → `database.rules.json`. Racine fermée ; depuis le 2026-11-30, identité anonyme Firebase exigée (ADR-017) : lecture `auth != null`, champ `uid` immuable dans chaque membre et participant, `meta.ownerUid` immuable, suppression de la session par le seul propriétaire.
 - **Code + rules prêts.** Restent à Cédric : `GoogleService-Info.plist` (iOS) + `google-services.json` (`android/app/`), déploiement des rules (`firebase deploy --only database`), `pod install`. Voir `docs/context/TODO.md`. _(⚠️ obsolète : les deux fichiers de config sont en place depuis le 2026-08-24 ; il ne reste que `firebase deploy --only database` — voir `RUNBOOK.md > Configuration Firebase`.)_
 
 ### Structure Firebase
 
 ```
 sessions/{sessionId}/participants/{participantId}/
+  uid         : string (identité anonyme, immuable — ADR-017)
   latitude    : number
   longitude   : number
   updatedAt   : timestamp (serverTimestamp)
@@ -191,7 +192,8 @@ docs-site/docs/
 │   ├── ADR-013-profile-photo-filesystem-vs-base64.md
 │   ├── ADR-014-feature-first-services-layout.md
 │   ├── ADR-015-feature-local-components.md
-│   └── ADR-016-harness-trust-boundary.md
+│   ├── ADR-016-harness-trust-boundary.md
+│   └── ADR-017-firebase-anonymous-auth-rtdb.md
 └── api/                       # Généré par TypeDoc
 ```
 
@@ -401,7 +403,7 @@ Pour chaque feature : objectif · couches · composants · dépendances · déci
 #### ADR rattrapage — ✅ FAIT (2026-07-14, `3eaa6d4`)
 
 - **Objectif** : documenter rétroactivement les décisions déjà prises.
-- **Fait** : ADR-001 → ADR-005 et ADR-007 → ADR-010 écrits le 2026-07-14 (`3eaa6d4`), avec ADR-014 ; ADR-006 (F4), ADR-011, ADR-012 et ADR-013 existaient déjà ; ADR-015 (2026-08-24) et ADR-016 (2026-10-05) ont suivi. La série ADR-001 → ADR-016 est complète dans `docs-site/docs/adr/` (arborescence : section DOCUMENTATION). Détail : `docs/context/PROGRESS.md` > « ADR rattrapage ».
+- **Fait** : ADR-001 → ADR-005 et ADR-007 → ADR-010 écrits le 2026-07-14 (`3eaa6d4`), avec ADR-014 ; ADR-006 (F4), ADR-011, ADR-012 et ADR-013 existaient déjà ; ADR-015 (2026-08-24), ADR-016 (2026-10-05) et ADR-017 (2026-11-30, Firebase Anonymous Auth) ont suivi. La série ADR-001 → ADR-017 est complète dans `docs-site/docs/adr/` (arborescence : section DOCUMENTATION). Détail : `docs/context/PROGRESS.md` > « ADR rattrapage ».
 - **Format** : voir DOCUMENTATION > Format ADR.
 
 #### PostHog analytics

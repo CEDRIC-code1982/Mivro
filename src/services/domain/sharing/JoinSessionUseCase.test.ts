@@ -9,6 +9,10 @@
  *              returning `null` → best-effort `removeMember` for a new member,
  *              then `not_found` without `updateMidpoint`).
  *
+ *              [ADDED] ADR-017: a failed `updateMidpoint` triggers a third read; `null` → the same
+ *              cleanup and `not_found` (whatever the error code), a session that still exists or a
+ *              failing third read → the ORIGINAL `updateMidpoint` error is rethrown.
+ *
  *              [ADDED] Eligibility check before the start point choice: `checkEligibility` reads
  *              the session once, never writes through the port, returns each refusal code and
  *              lets port errors propagate; a session that became ineligible between a successful
@@ -281,6 +285,139 @@ describe('JoinSessionUseCase', () => {
       releaseRemoval();
       await expect(pending).rejects.toMatchObject({ code: 'not_found' });
       expect(settled).toBe(true);
+    });
+
+    it('never reaches updateMidpoint nor a third read (step 4 non-regression)', async () => {
+      service.fetchSharedSession.mockResolvedValueOnce(makeShared()).mockResolvedValueOnce(null);
+
+      await expect(
+        useCase.execute({ sessionId: SESSION_ID, member: makeMember('b'), now: NOW }),
+      ).rejects.toMatchObject({ code: 'not_found' });
+
+      expect(service.updateMidpoint).not.toHaveBeenCalled();
+      expect(service.fetchSharedSession).toHaveBeenCalledTimes(2);
+      expect(service.removeMember).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // ─── Session deleted between the re-read and updateMidpoint (ADR-017) ───
+  describe('updateMidpoint fails (session possibly deleted after the re-read)', () => {
+    const newMember = makeMember('b', 50.0, 4.0);
+    const rosterWithB = (): SharedSession =>
+      makeShared({ members: [makeMember('a', 48.0, 2.0), newMember] });
+
+    it('removes a new member, throws not_found and logs memberRemoved: true on a null re-read', async () => {
+      const updateError = new SessionShareError('Permission denied', 'permission_denied');
+      service.updateMidpoint.mockRejectedValueOnce(updateError);
+      service.fetchSharedSession
+        .mockResolvedValueOnce(makeShared())
+        .mockResolvedValueOnce(rosterWithB())
+        .mockResolvedValueOnce(null);
+
+      const outcome = useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+
+      await expect(outcome).rejects.toBeInstanceOf(SessionShareError);
+      await expect(outcome).rejects.toMatchObject({ code: 'not_found' });
+      await expect(outcome).rejects.not.toBe(updateError);
+      expect(service.updateMidpoint).toHaveBeenCalledTimes(1);
+      expect(service.fetchSharedSession).toHaveBeenCalledTimes(3);
+      expect(service.removeMember).toHaveBeenCalledTimes(1);
+      expect(service.removeMember).toHaveBeenCalledWith(SESSION_ID, 'b');
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('memberRemoved: true'));
+      // The removal follows the failed midpoint write and the third read.
+      const [updateOrder] = service.updateMidpoint.mock.invocationCallOrder;
+      const [, , thirdReadOrder] = service.fetchSharedSession.mock.invocationCallOrder;
+      const [removeOrder] = service.removeMember.mock.invocationCallOrder;
+      expect(updateOrder).toBeLessThan(thirdReadOrder ?? 0);
+      expect(thirdReadOrder).toBeLessThan(removeOrder ?? 0);
+    });
+
+    it('does not remove an already-present member, throws not_found and logs memberRemoved: false', async () => {
+      service.updateMidpoint.mockRejectedValueOnce(
+        new SessionShareError('Permission denied', 'permission_denied'),
+      );
+      service.fetchSharedSession
+        .mockResolvedValueOnce(rosterWithB())
+        .mockResolvedValueOnce(rosterWithB())
+        .mockResolvedValueOnce(null);
+
+      await expect(
+        useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+      ).rejects.toMatchObject({ code: 'not_found' });
+
+      expect(service.joinSharedSession).not.toHaveBeenCalled();
+      expect(service.updateMidpoint).toHaveBeenCalledTimes(1);
+      expect(service.removeMember).not.toHaveBeenCalled();
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('memberRemoved: false'));
+    });
+
+    it('rethrows the same updateMidpoint error when the session still exists', async () => {
+      const updateError = new SessionShareError('Permission denied', 'permission_denied');
+      service.updateMidpoint.mockRejectedValueOnce(updateError);
+      service.fetchSharedSession
+        .mockResolvedValueOnce(makeShared())
+        .mockResolvedValueOnce(rosterWithB())
+        .mockResolvedValueOnce(rosterWithB());
+
+      await expect(
+        useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+      ).rejects.toBe(updateError);
+
+      expect(service.fetchSharedSession).toHaveBeenCalledTimes(3);
+      expect(service.removeMember).not.toHaveBeenCalled();
+      expect(console.warn).not.toHaveBeenCalled();
+    });
+
+    it('rethrows the updateMidpoint error, not the re-read error, when the re-read fails', async () => {
+      const updateError = new SessionShareError('Permission denied', 'permission_denied');
+      const rereadError = new SessionShareError('Offline', 'network');
+      service.updateMidpoint.mockRejectedValueOnce(updateError);
+      service.fetchSharedSession
+        .mockResolvedValueOnce(makeShared())
+        .mockResolvedValueOnce(rosterWithB())
+        .mockRejectedValueOnce(rereadError);
+
+      const outcome = useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+
+      await expect(outcome).rejects.toBe(updateError);
+      await expect(outcome).rejects.not.toBe(rereadError);
+      expect(service.fetchSharedSession).toHaveBeenCalledTimes(3);
+      expect(service.removeMember).not.toHaveBeenCalled();
+    });
+
+    describe.each<[string, () => Error]>([
+      ['permission_denied', () => new SessionShareError('Permission denied', 'permission_denied')],
+      ['network', () => new SessionShareError('Offline', 'network')],
+      ['a raw Error', () => new Error('raw failure')],
+    ])('whatever the error (%s)', (_label, makeError) => {
+      it('cleans up and throws not_found on a null re-read', async () => {
+        service.updateMidpoint.mockRejectedValueOnce(makeError());
+        service.fetchSharedSession
+          .mockResolvedValueOnce(makeShared())
+          .mockResolvedValueOnce(rosterWithB())
+          .mockResolvedValueOnce(null);
+
+        await expect(
+          useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+        ).rejects.toMatchObject({ code: 'not_found' });
+
+        expect(service.removeMember).toHaveBeenCalledWith(SESSION_ID, 'b');
+      });
+
+      it('rethrows the same error when the session still exists', async () => {
+        const updateError = makeError();
+        service.updateMidpoint.mockRejectedValueOnce(updateError);
+        service.fetchSharedSession
+          .mockResolvedValueOnce(makeShared())
+          .mockResolvedValueOnce(rosterWithB())
+          .mockResolvedValueOnce(rosterWithB());
+
+        await expect(
+          useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+        ).rejects.toBe(updateError);
+
+        expect(service.removeMember).not.toHaveBeenCalled();
+      });
     });
   });
 

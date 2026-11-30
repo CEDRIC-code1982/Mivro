@@ -57,6 +57,7 @@
       "not_configured": "Sharing is not available: the session could not be ended.",
       "network": "Connection lost: the session could not be ended. Check your connection and try again.",
       "permission_denied": "Access denied: the session could not be ended.",
+      "auth_unavailable": "Could not connect to the sharing service: the session could not be ended. Check your connection and try again.",
       "unknown": "The session could not be ended. Please try again."
     }
   },
@@ -69,6 +70,7 @@
     "full": "This session is full (5 participants maximum).",
     "network": "Connection lost. Check your internet connection.",
     "permission_denied": "Access to the sharing service was denied.",
+    "auth_unavailable": "Could not connect to the sharing service. Check your connection and try again.",
     "invalid_data": "Invalid session data received.",
     "no_user": "You must be signed in to join a session.",
     "unknown": "An unexpected error occurred."

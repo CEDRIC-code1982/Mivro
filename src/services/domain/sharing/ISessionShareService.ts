@@ -179,6 +179,8 @@ export interface ISessionShareService {
  * - `network`: Network or connection error
  * - `permission_denied`: Security rules deny access
  * - `invalid_data`: Read data invalid (Zod failure)
+ * - `auth_unavailable`: [ADDED] The anonymous identity required by the security rules could not
+ *   be obtained (see IAnonymousAuthService)
  * - `unknown`: Unexpected error
  */
 export type SessionShareErrorCode =
@@ -190,6 +192,7 @@ export type SessionShareErrorCode =
   | 'network'
   | 'permission_denied'
   | 'invalid_data'
+  | 'auth_unavailable' // [ADDED] Anonymous Auth
   | 'unknown';
 
 /**

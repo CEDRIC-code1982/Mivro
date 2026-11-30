@@ -1,40 +1,40 @@
 /**
  * @file FirebaseRealtimeService.ts
- * @description Implémentation IRealtimeService basée sur Firebase Realtime
- *              Database (@react-native-firebase/database, API modulaire v22+).
- *              IRealtimeService implementation based on Firebase Realtime
- *              Database (@react-native-firebase/database, modular API v22+).
+ * @description IRealtimeService implementation based on Firebase Realtime Database
+ *              (@react-native-firebase/database, modular API v22+).
  *
- *              Structure Firebase (cf. CLAUDE.md > LOCALISATION TEMPS RÉEL) :
+ *              Firebase structure (see CLAUDE.md > LOCALISATION TEMPS RÉEL):
  *              sessions/{sessionId}/participants/{participantId}/
- *                { latitude, longitude, updatedAt(serverTimestamp), speed,
+ *                { uid, latitude, longitude, updatedAt(serverTimestamp), speed,
  *                  heading, isOnline }
  *
- *              Responsabilités / Responsibilities:
- *              - subscribe : lit le nœud participants, **valide chaque entrée
- *                via Zod** (TS-004), ignore les entrées invalides
- *              - publish : écrit la position + isOnline=true + serverTimestamp,
- *                arme onDisconnect → isOnline=false (coupure réseau)
- *              - leave : supprime le nœud du participant (RGPD)
- *              - try/catch sur tous les appels I/O (ERR-001), mapping erreurs
- *                → RealtimeError typée, crashReporter, logs LOG-001
+ *              Responsibilities:
+ *              - [ADDED] every database access first waits for the anonymous identity
+ *                (`IAnonymousAuthService.ensureSignedIn`, lazy sign-in): the security rules only
+ *                let a signed-in client read or write, and tie each participant node to its
+ *                `uid`
+ *              - subscribe: reads the participants node, **validates each entry via Zod**
+ *                (TS-004), skips invalid entries
+ *              - publish: writes the position + isOnline=true + serverTimestamp + [ADDED] `uid`,
+ *                arms onDisconnect → isOnline=false (network loss)
+ *              - leave: removes the participant's node (GDPR)
+ *              - try/catch on every I/O call (ERR-001), error mapping → typed RealtimeError,
+ *                crashReporter, LOG-001 logs
  *
- *              ⚠️ RGPD : aucune coordonnée brute dans les logs (scrubbing).
+ *              ⚠️ GDPR: no raw coordinate in the logs (scrubbing), and no `uid`.
  *
- *              ⚠️ PRÉREQUIS (à fournir par Cédric — voir guides/realtime-setup) :
- *              projet Firebase + GoogleService-Info.plist (iOS) +
- *              google-services.json (Android). Sans ces fichiers, l'app lève
- *              à l'init Firebase ; le code ci-dessous est prêt à fonctionner
- *              dès leur ajout. Aucun faux fichier de config n'est créé.
+ *              ⚠️ PREREQUISITE (to be provided by Cédric — see guides/realtime-setup):
+ *              Firebase project + GoogleService-Info.plist (iOS) + google-services.json
+ *              (Android). Without these files, the app throws at Firebase init; the code below is
+ *              ready to work as soon as they are added. No fake config file is created.
  *
- *              firebase = adapter UNIQUEMENT : services/domain, features et
- *              components n'importent JAMAIS `@react-native-firebase`
- *              (règle de dépendance, vérifiée par npm run check:arch).
+ *              firebase = adapter ONLY: services/domain, features and components NEVER import
+ *              `@react-native-firebase` (dependency rule, checked by npm run check:arch).
  *
  * @module services/infra/realtime/FirebaseRealtimeService
  */
 
-// [ADDED] F4 — Adapter FirebaseRealtimeService (API modulaire)
+// [ADDED] F4 — FirebaseRealtimeService adapter (modular API)
 import { getApp } from '@react-native-firebase/app';
 import {
   getDatabase,
@@ -48,6 +48,10 @@ import {
 import Config from 'react-native-config';
 import type { RealtimeLocationUpdate, RealtimeParticipant } from '@entities/RealtimeParticipant';
 import { RealtimeParticipantSchema } from '@entities/RealtimeParticipant';
+import {
+  AnonymousAuthError,
+  type IAnonymousAuthService,
+} from '@services/domain/auth/IAnonymousAuthService';
 import type { ICrashReporter } from '@services/domain/crash/ICrashReporter';
 import { RealtimeError } from '@services/domain/realtime/IRealtimeService';
 import type {
@@ -57,79 +61,107 @@ import type {
   Unsubscribe,
 } from '@services/domain/realtime/IRealtimeService';
 
-/** Racine du nœud sessions / Sessions node root */
+/** Sessions node root */
 const SESSIONS_NODE = 'sessions';
-/** Sous-nœud participants / Participants sub-node */
+/** Participants sub-node */
 const PARTICIPANTS_NODE = 'participants';
 
 /**
- * Implémentation Firebase du port IRealtimeService.
  * Firebase implementation of the IRealtimeService port.
  *
- * @param crashReporter - Crash reporter optionnel (Sentry) / Optional crash reporter
+ * @param authService - [ADDED] Anonymous identity, awaited before every database access
+ * @param crashReporter - Optional crash reporter (Sentry)
  *
  * @example
- *   const service = new FirebaseRealtimeService(crashReporter);
+ *   const service = new FirebaseRealtimeService(authService, crashReporter);
  *   const unsub = service.subscribeToSession(sessionId, onUpdate);
  */
 export class FirebaseRealtimeService implements IRealtimeService {
-  constructor(private readonly crashReporter?: ICrashReporter) {}
+  // [MODIFIED] Anonymous Auth — the identity service is injected first (required dependency).
+  constructor(
+    private readonly authService: IAnonymousAuthService,
+    private readonly crashReporter?: ICrashReporter,
+  ) {}
 
   /**
-   * S'abonne aux positions live des participants d'une session.
    * Subscribes to a session's participants' live positions.
    *
-   * @param sessionId - Identifiant de la session / Session identifier
-   * @param onUpdate - Handler appelé à chaque changement / Handler on each change
-   * @returns Fonction de désabonnement / Unsubscribe function
-   * @throws {RealtimeError} Si l'abonnement ne peut être établi / If subscription fails
+   * [MODIFIED] Anonymous Auth: the database reference is built synchronously (a missing Firebase
+   * configuration still throws here), but the listener is only attached once the anonymous
+   * identity is available. Unsubscribing before that cancels the pending attachment; a sign-in
+   * failure goes through the same path as a subscription refused by Firebase (mapped to
+   * `auth_unavailable`, logged, reported), the next publish surfaces it to the UI.
+   *
+   * @param sessionId - Session identifier
+   * @param onUpdate - Handler on each change
+   * @returns Unsubscribe function
+   * @throws {RealtimeError} If the subscription cannot be established
    */
   subscribeToSession(sessionId: string, onUpdate: RealtimeUpdateHandler): Unsubscribe {
+    let participantsRef: ReturnType<typeof ref>;
     try {
-      const participantsRef = ref(this.db(), this.participantsPath(sessionId));
-
-      const unsubscribe = onValue(
-        participantsRef,
-        (snapshot) => {
-          // Données externes → validation Zod stricte (TS-004)
-          const participants = this.parseSnapshot(snapshot.val());
-          onUpdate(participants);
-        },
-        (error) => {
-          // cancelCallback : abonnement refusé/coupé par Firebase
-          const mapped = this.mapError(error, 'subscribeToSession');
-          this.crashReporter?.captureException(mapped, {
-            tags: { feature: 'realtime' },
-            extra: { code: mapped.code },
-          });
-        },
-      );
-
-      console.log(
-        `[INFO][FirebaseRealtimeService][subscribeToSession][?][${this.timestamp()}] ` +
-          'Subscribed to session participants',
-      );
-
-      return () => {
-        unsubscribe();
-        console.log(
-          `[INFO][FirebaseRealtimeService][subscribeToSession][?][${this.timestamp()}] ` +
-            'Unsubscribed from session participants',
-        );
-      };
+      participantsRef = ref(this.db(), this.participantsPath(sessionId));
     } catch (error: unknown) {
       throw this.mapError(error, 'subscribeToSession');
     }
+
+    let cancelled = false;
+    let detach: (() => void) | null = null;
+
+    const attach = (): void => {
+      if (cancelled) {
+        return;
+      }
+      try {
+        detach = onValue(
+          participantsRef,
+          (snapshot) => {
+            // External data → strict Zod validation (TS-004)
+            const participants = this.parseSnapshot(snapshot.val());
+            onUpdate(participants);
+          },
+          (error) => {
+            // cancelCallback: subscription refused/cut by Firebase
+            this.report(this.mapError(error, 'subscribeToSession'));
+          },
+        );
+        console.log(
+          `[INFO][FirebaseRealtimeService][subscribeToSession][?][${this.timestamp()}] ` +
+            'Subscribed to session participants',
+        );
+      } catch (error: unknown) {
+        this.report(this.mapError(error, 'subscribeToSession'));
+      }
+    };
+
+    this.authService.ensureSignedIn().then(attach, (error: unknown) => {
+      if (cancelled) {
+        return;
+      }
+      this.report(this.mapError(error, 'subscribeToSession'));
+    });
+
+    return () => {
+      cancelled = true;
+      if (detach !== null) {
+        detach();
+        detach = null;
+      }
+      console.log(
+        `[INFO][FirebaseRealtimeService][subscribeToSession][?][${this.timestamp()}] ` +
+          'Unsubscribed from session participants',
+      );
+    };
   }
 
   /**
-   * Publie la position courante du participant (+ onDisconnect → offline).
    * Publishes the participant's current position (+ onDisconnect → offline).
    *
-   * @param sessionId - Identifiant de la session / Session identifier
-   * @param participantId - Identifiant du participant / Participant identifier
-   * @param location - Position à publier / Location to publish
-   * @throws {RealtimeError} Si la publication échoue / If the publish fails
+   * @param sessionId - Session identifier
+   * @param participantId - Participant identifier
+   * @param location - Location to publish
+   * @throws {RealtimeError} If the publish fails (`auth_unavailable` if the anonymous identity
+   *         cannot be obtained)
    */
   async publishLocation(
     sessionId: string,
@@ -137,17 +169,22 @@ export class FirebaseRealtimeService implements IRealtimeService {
     location: RealtimeLocationUpdate,
   ): Promise<void> {
     try {
+      // [ADDED] Anonymous Auth — identity first: the rules tie the node to this uid.
+      const uid = await this.authService.ensureSignedIn();
       const participantRef = ref(this.db(), this.participantPath(sessionId, participantId));
 
-      // Arme onDisconnect AVANT l'écriture : si la connexion saute, le serveur
-      // repasse isOnline=false automatiquement (best-effort, idempotent).
-      // Arm onDisconnect BEFORE writing: on connection loss the server flips
-      // isOnline back to false automatically.
-      await onDisconnect(participantRef).update({ isOnline: false });
+      // Arms onDisconnect BEFORE writing: on connection loss the server flips isOnline back to
+      // false automatically (best-effort, idempotent).
+      // [MODIFIED] Anonymous Auth: the deferred write carries the uid too. On the first publish
+      // the node does not exist yet, and the rules check the onDisconnect write when it is armed:
+      // without `uid` it would be refused (node `.validate` requires `uid`, `.write` requires
+      // `newData.uid === auth.uid` for a new node).
+      await onDisconnect(participantRef).update({ isOnline: false, uid });
 
-      // Écriture atomique du nœud participant (update = merge, pas de remove
-      // des autres clés). serverTimestamp() = horloge serveur (anti-triche).
+      // Atomic write of the participant node (update = merge, other keys are not removed).
+      // serverTimestamp() = server clock (anti-cheat).
       await update(participantRef, {
+        uid, // [ADDED] Anonymous Auth — immutable owner of the node (rules)
         latitude: location.latitude,
         longitude: location.longitude,
         speed: location.speed,
@@ -156,36 +193,54 @@ export class FirebaseRealtimeService implements IRealtimeService {
         updatedAt: serverTimestamp(),
       });
 
-      // ⚠️ RGPD : log SANS coordonnées brutes
+      // ⚠️ GDPR: log WITHOUT raw coordinates nor uid
       console.log(
         `[INFO][FirebaseRealtimeService][publishLocation][?][${this.timestamp()}] ` +
           `Location published | speed: ${location.speed.toFixed(1)}km/h`,
       );
     } catch (error: unknown) {
       const mapped = this.mapError(error, 'publishLocation');
-      this.crashReporter?.captureException(mapped, {
-        tags: { feature: 'realtime' },
-        extra: { code: mapped.code },
-      });
+      this.report(mapped);
       throw mapped;
     }
   }
 
   /**
-   * Quitte la session : supprime le nœud du participant (RGPD).
    * Leaves the session: removes the participant's node (GDPR).
    *
-   * @param sessionId - Identifiant de la session / Session identifier
-   * @param participantId - Identifiant du participant / Participant identifier
-   * @throws {RealtimeError} Si la suppression échoue durablement / If removal fails
+   * [MODIFIED] Cancels the onDisconnect armed by {@link publishLocation} first, then removes the
+   * node. Without the cancel, the server would replay `{ isOnline: false, uid }` at the next
+   * disconnection and recreate a ghost node (on a deleted session, a node without `meta`).
+   * A failed cancel is logged and reported but does not prevent the removal; only a failed
+   * sign-in or removal makes the method throw.
+   *
+   * @param sessionId - Session identifier
+   * @param participantId - Participant identifier
+   * @throws {RealtimeError} If sign-in or removal fails (`auth_unavailable`, `network`, …)
    */
   async leaveSession(sessionId: string, participantId: string): Promise<void> {
     try {
+      // [ADDED] Anonymous Auth — the rules only let a signed-in client remove its own node.
+      await this.authService.ensureSignedIn();
       const participantRef = ref(this.db(), this.participantPath(sessionId, participantId));
 
-      // Annule le onDisconnect armé puis supprime le nœud (position effacée).
-      // Cancels the armed onDisconnect then removes the node (position erased).
-      await onDisconnect(participantRef).cancel();
+      // [MODIFIED] Cancels the armed onDisconnect BEFORE removing the node: otherwise, at the
+      // next disconnection the server replays `update({ isOnline: false, uid })` and recreates a
+      // ghost participant node. On a deleted session, that ghost (no `meta`) would let anyone
+      // recreate a meta under their own uid.
+      // A failed cancel does NOT block the removal: erasing the position now (GDPR) matters more
+      // than the ghost risk, which only materialises if the server still holds the armed
+      // operation at the next disconnection. The failure is logged and reported, not thrown.
+      try {
+        await onDisconnect(participantRef).cancel();
+      } catch (cancelError: unknown) {
+        const cancelFailure = this.mapError(cancelError, 'leaveSession');
+        console.warn(
+          `[WARN][FirebaseRealtimeService][leaveSession][?][${this.timestamp()}] ` +
+            `onDisconnect cancel failed, removing the node anyway | code: ${cancelFailure.code}`,
+        );
+        this.report(cancelFailure);
+      }
       await remove(participantRef);
 
       console.log(
@@ -194,30 +249,21 @@ export class FirebaseRealtimeService implements IRealtimeService {
       );
     } catch (error: unknown) {
       const mapped = this.mapError(error, 'leaveSession');
-      this.crashReporter?.captureException(mapped, {
-        tags: { feature: 'realtime' },
-        extra: { code: mapped.code },
-      });
+      this.report(mapped);
       throw mapped;
     }
   }
 
   /**
-   * Récupère l'instance Database (lève si Firebase non configuré).
    * Gets the Database instance (throws if Firebase not configured).
    *
-   * Cible explicitement l'instance RTDB via son URL (`FIREBASE_DATABASE_URL`,
-   * région europe-west1) lue depuis react-native-config : les instances RTDB
-   * hors us-central1 EXIGENT l'URL explicite, sinon le SDK vise l'instance
-   * par défaut us-central1 (inexistante ici). Si l'URL est absente (tests/CI
-   * où l'env est vide) → fallback `getDatabase(getApp())` pour ne pas casser.
+   * Explicitly targets the RTDB instance via its URL (`FIREBASE_DATABASE_URL`, europe-west1
+   * region) read from react-native-config: RTDB instances outside us-central1 REQUIRE the
+   * explicit URL, otherwise the SDK targets the default us-central1 instance (which does not
+   * exist here). When the URL is absent (tests/CI where the env is empty) → fallback to
+   * `getDatabase(getApp())` so nothing breaks.
    *
-   * Explicitly targets the RTDB instance via its URL (`FIREBASE_DATABASE_URL`,
-   * europe-west1 region) read from react-native-config: non-us-central1 RTDB
-   * instances REQUIRE the explicit URL. When absent (tests/CI with empty env)
-   * → fallback to `getDatabase(getApp())` so nothing breaks.
-   *
-   * @returns Instance Database / Database instance
+   * @returns Database instance
    */
   private db(): ReturnType<typeof getDatabase> {
     const url = Config.FIREBASE_DATABASE_URL;
@@ -228,39 +274,34 @@ export class FirebaseRealtimeService implements IRealtimeService {
   }
 
   /**
-   * Chemin du nœud participants d'une session.
    * Path of a session's participants node.
    *
-   * @param sessionId - Identifiant de la session / Session identifier
-   * @returns Chemin Firebase / Firebase path
+   * @param sessionId - Session identifier
+   * @returns Firebase path
    */
   private participantsPath(sessionId: string): string {
     return `${SESSIONS_NODE}/${sessionId}/${PARTICIPANTS_NODE}`;
   }
 
   /**
-   * Chemin du nœud d'un participant.
    * Path of a single participant's node.
    *
-   * @param sessionId - Identifiant de la session / Session identifier
-   * @param participantId - Identifiant du participant / Participant identifier
-   * @returns Chemin Firebase / Firebase path
+   * @param sessionId - Session identifier
+   * @param participantId - Participant identifier
+   * @returns Firebase path
    */
   private participantPath(sessionId: string, participantId: string): string {
     return `${this.participantsPath(sessionId)}/${participantId}`;
   }
 
   /**
-   * Valide et mappe le contenu brut du nœud participants en entités.
    * Validates and maps the raw participants node content into entities.
    *
-   * Chaque entrée est validée via Zod (TS-004) ; les entrées invalides sont
-   * ignorées (loggées + reportées) plutôt que de faire planter l'abonnement.
-   * Each entry is validated via Zod (TS-004); invalid entries are skipped
-   * (logged + reported) rather than crashing the subscription.
+   * Each entry is validated via Zod (TS-004); invalid entries are skipped (logged + reported)
+   * rather than crashing the subscription.
    *
-   * @param raw - Valeur brute du snapshot (inconnue) / Raw snapshot value (unknown)
-   * @returns Participants live validés / Validated live participants
+   * @param raw - Raw snapshot value (unknown)
+   * @returns Validated live participants
    */
   private parseSnapshot(raw: unknown): readonly RealtimeParticipant[] {
     if (raw === null || typeof raw !== 'object') {
@@ -270,16 +311,16 @@ export class FirebaseRealtimeService implements IRealtimeService {
     const result: RealtimeParticipant[] = [];
     let invalidCount = 0;
 
-    // Cast justifié : la garde ci-dessus a écarté null et les non-objets ;
-    // le snapshot Firebase est alors un dictionnaire indexé par participantId.
+    // Justified cast: the guard above ruled out null and non-objects; the Firebase snapshot is
+    // then a dictionary keyed by participantId.
     for (const [participantId, value] of Object.entries(raw as Record<string, unknown>)) {
       if (value === null || typeof value !== 'object') {
         invalidCount += 1;
         continue;
       }
 
-      // Cast justifié : value vient d'être gardé comme objet non nul. La forme
-      // réelle reste vérifiée juste après par RealtimeParticipantSchema (TS-004).
+      // Justified cast: value has just been guarded as a non-null object. The actual shape is
+      // still checked right after by RealtimeParticipantSchema (TS-004).
       const candidate = { participantId, ...(value as Record<string, unknown>) };
       const parsed = RealtimeParticipantSchema.safeParse(candidate);
       if (parsed.success) {
@@ -305,19 +346,22 @@ export class FirebaseRealtimeService implements IRealtimeService {
   }
 
   /**
-   * Mappe une erreur Firebase / inconnue en RealtimeError typé.
    * Maps a Firebase / unknown error to a typed RealtimeError.
    *
-   * @param error - Erreur originale / Original error
-   * @param fn - Nom de la fonction appelante (pour le log) / Calling function name
-   * @returns RealtimeError typé / Typed RealtimeError
+   * @param error - Original error
+   * @param fn - Calling function name (for the log)
+   * @returns Typed RealtimeError
    */
   private mapError(error: unknown, fn: string): RealtimeError {
     const message = error instanceof Error ? error.message : String(error);
     const lower = message.toLowerCase();
 
     let code: RealtimeErrorCode = 'unknown';
-    if (lower.includes('permission') || lower.includes('denied')) {
+    if (error instanceof AnonymousAuthError) {
+      // [ADDED] Anonymous Auth — checked first: a sign-in failure may carry "network" in its
+      // cause, it must still surface as an identity failure.
+      code = 'auth_unavailable';
+    } else if (lower.includes('permission') || lower.includes('denied')) {
       code = 'permission_denied';
     } else if (
       lower.includes('network') ||
@@ -342,10 +386,27 @@ export class FirebaseRealtimeService implements IRealtimeService {
   }
 
   /**
-   * Génère un timestamp HH:mm:ss pour le logging (LOG-001).
+   * Reports an error to the crash reporter (tag feature: realtime).
+   *
+   * [ADDED] Anonymous Auth: `auth_unavailable` is not reported again, the identity adapter has
+   * already reported the sign-in failure.
+   *
+   * @param error - Typed error to report
+   */
+  private report(error: RealtimeError): void {
+    if (error.code === 'auth_unavailable') {
+      return;
+    }
+    this.crashReporter?.captureException(error, {
+      tags: { feature: 'realtime' },
+      extra: { code: error.code },
+    });
+  }
+
+  /**
    * Generates an HH:mm:ss timestamp for logging (LOG-001).
    *
-   * @returns Timestamp formaté / Formatted timestamp
+   * @returns Formatted timestamp
    */
   private timestamp(): string {
     return new Date().toISOString().slice(11, 19);
