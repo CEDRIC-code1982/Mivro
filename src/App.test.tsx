@@ -127,9 +127,10 @@ test(
     render(<App />);
 
     // [MODIFIED] Waits for the async bootstrap to finish.
-    // MapScreen shows its EmptyState (session draft from the CreateSessionScreen mount)
+    // MapScreen shows its "no session" EmptyState: the draft created by the CreateSessionScreen
+    // mount is empty, and an empty session counts as no session.
     expect(
-      await screen.findByText('Calcul en attente', {}, { timeout: BOOTSTRAP_TIMEOUT_MS }),
+      await screen.findByText('Aucune session active', {}, { timeout: BOOTSTRAP_TIMEOUT_MS }),
     ).toBeOnTheScreen();
   },
   TEST_TIMEOUT_MS,

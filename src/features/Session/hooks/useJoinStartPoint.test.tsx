@@ -9,12 +9,15 @@
  *              `clearStartLocation`, and the `addressUnresolved` flag (set by a GPS position whose
  *              address could not be resolved, reset by every other choice, untouched by a late
  *              GPS result).
+ *              [ADDED] The GPS position is reverse-geocoded in the app's current i18n language
+ *              (French fallback before i18n is initialized, English once it is set to `en`).
  *
  * @module features/Session/hooks/useJoinStartPoint.test
  */
 
 // [ADDED] useJoinStartPoint unit tests
 import { act, renderHook } from '@testing-library/react-native';
+import i18n from 'i18next';
 import type { GeocodeResult } from '@entities/GeocodeResult';
 import type { Location } from '@entities/Location';
 import { useJoinStartPoint } from '@features/Session/hooks/useJoinStartPoint';
@@ -111,6 +114,46 @@ describe('useJoinStartPoint', () => {
       expect(result.current.startLocation).toEqual(GPS_LOCATION);
       expect(result.current.isLocating).toBe(false);
       expect(result.current.gpsErrorCode).toBeNull();
+    });
+
+    // [ADDED] Reverse geocoding in the app's current language (was a hardcoded 'fr')
+    it('reverse-geocodes in the French fallback while i18n is not initialized', async () => {
+      mockGetCurrentLocationExecute.mockResolvedValue({
+        location: GPS_LOCATION,
+        addressResolved: true,
+      });
+      const { result } = renderHook(() => useJoinStartPoint());
+
+      await act(async () => {
+        await result.current.locateByGps();
+      });
+
+      expect(mockGetCurrentLocationExecute).toHaveBeenCalledWith({ language: 'fr' });
+    });
+
+    it('reverse-geocodes in the current i18n language (en)', async () => {
+      await i18n.init({
+        lng: 'en',
+        fallbackLng: 'fr',
+        ns: ['common'],
+        resources: { fr: { common: { hello: 'Bonjour' } }, en: { common: { hello: 'Hello' } } },
+      });
+      mockGetCurrentLocationExecute.mockResolvedValue({
+        location: GPS_LOCATION,
+        addressResolved: true,
+      });
+      const { result } = renderHook(() => useJoinStartPoint());
+
+      try {
+        await act(async () => {
+          await result.current.locateByGps();
+        });
+
+        expect(mockGetCurrentLocationExecute).toHaveBeenCalledWith({ language: 'en' });
+      } finally {
+        // The i18next instance is shared by the whole file: back to the default language.
+        await i18n.changeLanguage('fr');
+      }
     });
 
     it('exposes isLocating while the GPS request is pending', async () => {

@@ -9,6 +9,11 @@
  *              returning `null` → best-effort `removeMember` for a new member,
  *              then `not_found` without `updateMidpoint`).
  *
+ *              [ADDED] Eligibility check before the start point choice: `checkEligibility` reads
+ *              the session once, never writes through the port, returns each refusal code and
+ *              lets port errors propagate; a session that became ineligible between a successful
+ *              check and the join is still refused by `execute` with its own code.
+ *
  *              ⚠️ The use case calls `fetchSharedSession` TWICE: before the add
  *              (validation) then after (re-read of the real roster, anti "lost
  *              update"). The mocks therefore return an UP-TO-DATE roster on the
@@ -428,6 +433,187 @@ describe('JoinSessionUseCase', () => {
 
       expect(service.joinSharedSession).not.toHaveBeenCalled();
       expect(result.members).toHaveLength(5);
+    });
+  });
+
+  // ─── [ADDED] checkEligibility (read-only check before the choice) ─
+  describe('checkEligibility', () => {
+    /** Asserts that the check wrote nothing through the port. */
+    const expectNoWrite = (): void => {
+      expect(service.createSharedSession).not.toHaveBeenCalled();
+      expect(service.joinSharedSession).not.toHaveBeenCalled();
+      expect(service.updateMidpoint).not.toHaveBeenCalled();
+      expect(service.removeMember).not.toHaveBeenCalled();
+      expect(service.deleteSharedSession).not.toHaveBeenCalled();
+    };
+
+    const fullSession = (): SharedSession =>
+      makeShared({
+        members: [
+          makeMember('a'),
+          makeMember('b'),
+          makeMember('c'),
+          makeMember('d'),
+          makeMember('e'),
+        ],
+      });
+
+    const metaWith = (overrides: Partial<SharedSession['meta']>): SharedSession =>
+      makeShared({
+        meta: {
+          createdAt: NOW - 1000,
+          expiresAt: NOW + SHARE_TTL_GUEST_MS,
+          ownerType: 'guest',
+          status: 'open',
+          ...overrides,
+        },
+      });
+
+    it('returns eligible for an open session with room left, reading it once', async () => {
+      const session = makeShared();
+      service.fetchSharedSession.mockResolvedValue(session);
+
+      const result = await useCase.checkEligibility({
+        sessionId: SESSION_ID,
+        memberId: 'b',
+        now: NOW,
+      });
+
+      expect(result).toEqual({ eligible: true, session, alreadyMember: false });
+      expect(service.fetchSharedSession).toHaveBeenCalledTimes(1);
+      expect(service.fetchSharedSession).toHaveBeenCalledWith(SESSION_ID);
+      expectNoWrite();
+    });
+
+    it('returns not_found for a missing session without writing anything', async () => {
+      service.fetchSharedSession.mockResolvedValue(null);
+
+      const result = await useCase.checkEligibility({ sessionId: SESSION_ID, now: NOW });
+
+      expect(result).toEqual({ eligible: false, code: 'not_found' });
+      expectNoWrite();
+    });
+
+    it('returns expired at the expiration boundary without writing anything', async () => {
+      service.fetchSharedSession.mockResolvedValue(metaWith({ expiresAt: NOW }));
+
+      const result = await useCase.checkEligibility({ sessionId: SESSION_ID, now: NOW });
+
+      expect(result).toEqual({ eligible: false, code: 'expired' });
+      expectNoWrite();
+    });
+
+    it('returns closed for a closed session without writing anything', async () => {
+      service.fetchSharedSession.mockResolvedValue(metaWith({ status: 'closed' }));
+
+      const result = await useCase.checkEligibility({ sessionId: SESSION_ID, now: NOW });
+
+      expect(result).toEqual({ eligible: false, code: 'closed' });
+      expectNoWrite();
+    });
+
+    it('returns full for a new member of a full session without writing anything', async () => {
+      service.fetchSharedSession.mockResolvedValue(fullSession());
+
+      const result = await useCase.checkEligibility({
+        sessionId: SESSION_ID,
+        memberId: 'f',
+        now: NOW,
+      });
+
+      expect(result).toEqual({ eligible: false, code: 'full' });
+      expectNoWrite();
+    });
+
+    it('does not refuse a member already present in a full session', async () => {
+      service.fetchSharedSession.mockResolvedValue(fullSession());
+
+      const result = await useCase.checkEligibility({
+        sessionId: SESSION_ID,
+        memberId: 'e',
+        now: NOW,
+      });
+
+      expect(result).toMatchObject({ eligible: true, alreadyMember: true });
+      expectNoWrite();
+    });
+
+    it('refuses a full session as full when no memberId is known', async () => {
+      service.fetchSharedSession.mockResolvedValue(fullSession());
+
+      const result = await useCase.checkEligibility({ sessionId: SESSION_ID, now: NOW });
+
+      expect(result).toEqual({ eligible: false, code: 'full' });
+    });
+
+    it('propagates a typed port error unchanged, without writing anything', async () => {
+      const readError = new SessionShareError('net', 'network');
+      service.fetchSharedSession.mockRejectedValue(readError);
+
+      await expect(
+        useCase.checkEligibility({ sessionId: SESSION_ID, memberId: 'b', now: NOW }),
+      ).rejects.toBe(readError);
+      expectNoWrite();
+    });
+
+    it('propagates an untyped port error unchanged', async () => {
+      const unexpected = new Error('boom');
+      service.fetchSharedSession.mockRejectedValue(unexpected);
+
+      await expect(useCase.checkEligibility({ sessionId: SESSION_ID, now: NOW })).rejects.toBe(
+        unexpected,
+      );
+    });
+
+    it('falls back to Date.now() when now is not provided', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(NOW);
+      service.fetchSharedSession.mockResolvedValue(metaWith({ expiresAt: NOW }));
+
+      const result = await useCase.checkEligibility({ sessionId: SESSION_ID });
+
+      expect(result).toEqual({ eligible: false, code: 'expired' });
+    });
+
+    // ─── Session changed between the check and the join (condition 8) ─
+    describe('session became ineligible after a successful check', () => {
+      it.each<[string, () => SharedSession | null]>([
+        ['not_found', () => null],
+        ['expired', () => metaWith({ expiresAt: NOW })],
+        ['closed', () => metaWith({ status: 'closed' })],
+        ['full', fullSession],
+      ])('join is still refused with %s', async (code, laterState) => {
+        const newMember = makeMember('f');
+        // 1st read (check): eligible; 2nd read (join): the session changed meanwhile.
+        service.fetchSharedSession
+          .mockResolvedValueOnce(makeShared())
+          .mockResolvedValueOnce(laterState());
+
+        const check = await useCase.checkEligibility({
+          sessionId: SESSION_ID,
+          memberId: newMember.memberId,
+          now: NOW,
+        });
+        expect(check.eligible).toBe(true);
+
+        await expect(
+          useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+        ).rejects.toMatchObject({ code });
+        expect(service.joinSharedSession).not.toHaveBeenCalled();
+        expect(service.updateMidpoint).not.toHaveBeenCalled();
+      });
+
+      it('join is refused as expired when the clock passes the expiration after the check', async () => {
+        // Same stored session, but the join happens once its expiration is reached.
+        service.fetchSharedSession.mockResolvedValue(metaWith({ expiresAt: NOW + 1 }));
+
+        const check = await useCase.checkEligibility({ sessionId: SESSION_ID, now: NOW });
+        expect(check.eligible).toBe(true);
+
+        await expect(
+          useCase.execute({ sessionId: SESSION_ID, member: makeMember('f'), now: NOW + 1 }),
+        ).rejects.toMatchObject({ code: 'expired' });
+        expect(service.joinSharedSession).not.toHaveBeenCalled();
+      });
     });
   });
 

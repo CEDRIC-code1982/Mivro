@@ -432,6 +432,18 @@ Prérequis : **Google Play Console (25 $ une fois)**.
 | **F8** biométrie  | Activer le verrou → mettre l'app en arrière-plan → retour → prompt Face ID/Touch ID ; **échouer 3×** → bouton d'échappement (désactiver & continuer) ; device **sans biométrie enrôlée** → repli **code de l'appareil** ; tuer/relancer → reste verrouillée.              |
 | **QA P1**         | VoiceOver annonce les marqueurs de la carte ; texte 200 % sans coupure ; **couper le réseau** → recherche Nominatim affiche un **message d'erreur réseau** (pas d'échec silencieux) ; recherche vide → **EmptyState visible** ; mode avion → erreur GPS gérée.            |
 
+### Finitions F5 (`fix/finitions-f5`, 2026-11-30)
+
+À passer avec le plan de test temps réel (cas T9 : fin de session provoquée par le bouton
+« Terminer la session »).
+
+- [ ] Ouvrir le lien d'une session **terminée** ou **expirée** → message d'erreur directement,
+      sans passer par le choix du point de départ.
+- [ ] Téléphone en **anglais** : ajout par GPS (onglet Création) et point de départ GPS de la
+      jonction → adresse en anglais.
+- [ ] Après « Terminer la session » (propriétaire) ou une fin vue par l'invité → la Carte affiche
+      « Aucune session active » (et non « Calcul en attente »).
+
 ### Filet RGPD (avant la beta, pas avant les tests)
 
 Déployer la Cloud Function de purge des sessions expirées (**nécessite le plan Blaze**) :

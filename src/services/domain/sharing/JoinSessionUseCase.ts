@@ -4,7 +4,8 @@
  *
  *              Orchestrates:
  *              1. fetches the shared session (`ISessionShareService` port)
- *              2. **checks expiration** (rejects if expired) + status
+ *              2. **checks eligibility** (not found, expired, closed, full) through the
+ *                 shared pure rules of `joinEligibility` (also used by `checkEligibility`)
  *              3. adds the current user as a `member` (start point)
  *              4. **re-reads the real roster** (anti "lost update" on concurrent
  *                 join); if the session is gone by then, removes the member
@@ -32,9 +33,11 @@ import {
   SessionShareError,
   type ISessionShareService,
 } from '@services/domain/sharing/ISessionShareService';
-
-/** Maximum number of members in a session (see CalculateMidpointUseCase) */
-const MAX_MEMBERS = 5;
+import {
+  evaluateJoinEligibility,
+  toJoinIneligibilityError,
+  type JoinEligibility,
+} from '@services/domain/sharing/joinEligibility'; // [ADDED] shared eligibility rules
 
 /**
  * JoinSession use case input.
@@ -44,6 +47,21 @@ export interface JoinSessionInput {
   readonly sessionId: string;
   /** Member to add (current user + their start point) */
   readonly member: SharedSessionMember;
+  /** Reference timestamp (epoch ms) — injectable for tests */
+  readonly now?: number;
+}
+
+/**
+ * [ADDED] Input of the eligibility check run before the start point choice.
+ */
+export interface CheckJoinEligibilityInput {
+  /** Shared session id (extracted from the deep link) */
+  readonly sessionId: string;
+  /**
+   * Id of the user who wants to join, if a profile exists (a member already present is not
+   * refused as `full`)
+   */
+  readonly memberId?: string;
   /** Reference timestamp (epoch ms) — injectable for tests */
   readonly now?: number;
 }
@@ -103,25 +121,18 @@ export class JoinSessionUseCase {
 
     // 1. Fetch the shared session.
     const existing = await this.shareService.fetchSharedSession(sessionId);
-    if (existing === null) {
-      throw new SessionShareError('Shared session not found', 'not_found');
-    }
 
-    // 2. Check expiration + status (GDPR: expirable links).
-    if (now >= existing.meta.expiresAt) {
-      throw new SessionShareError('Shared session has expired', 'expired');
+    // 2. Check existence, expiration, status (GDPR: expirable links) and roster size.
+    //    [MODIFIED] The rules live in `evaluateJoinEligibility`, shared with `checkEligibility`
+    //    (the check run when the join screen opens). They are applied again here on purpose: the
+    //    session can expire, close or fill up between that check and this join.
+    //    [MINEUR 6] Typed `full` code (instead of `unknown`) → dedicated i18n message.
+    //    Idempotence: a member already present is not refused as `full` and is not added again.
+    const eligibility = evaluateJoinEligibility(existing, now, member.memberId);
+    if (!eligibility.eligible) {
+      throw toJoinIneligibilityError(eligibility.code);
     }
-    if (existing.meta.status === 'closed') {
-      throw new SessionShareError('Shared session is closed', 'closed');
-    }
-
-    // Idempotence: if the member is already present, we do not add it again.
-    const alreadyMember = existing.members.some((m) => m.memberId === member.memberId);
-
-    if (!alreadyMember && existing.members.length >= MAX_MEMBERS) {
-      // [MINEUR 6] Typed `full` code (instead of `unknown`) → dedicated i18n message.
-      throw new SessionShareError('Shared session is full', 'full');
-    }
+    const { alreadyMember } = eligibility;
 
     // 3. Add the member (collaborative start point).
     if (!alreadyMember) {
@@ -185,5 +196,22 @@ export class JoinSessionUseCase {
         midpointRadius: result.radius,
       },
     };
+  }
+
+  /**
+   * [ADDED] "Jonction vérifiée avant le choix du point de départ": reads the shared session and
+   * applies the join eligibility rules, without writing anything. Run when the join screen opens,
+   * so a guest is not asked for a start point to join a session that cannot be joined. `execute`
+   * applies the same rules again at join time.
+   *
+   * @param input - sessionId + optional memberId
+   * @returns The eligibility outcome (`eligible: false` with its code when it cannot be joined)
+   * @throws {SessionShareError} Error propagated from the port when the read fails (network,
+   *         invalid data…): the caller decides what to do (the join screen lets the guest go on)
+   */
+  async checkEligibility(input: CheckJoinEligibilityInput): Promise<JoinEligibility> {
+    const now = input.now ?? Date.now();
+    const session = await this.shareService.fetchSharedSession(input.sessionId);
+    return evaluateJoinEligibility(session, now, input.memberId);
   }
 }

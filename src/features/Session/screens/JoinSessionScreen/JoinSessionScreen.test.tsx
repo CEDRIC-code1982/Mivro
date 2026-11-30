@@ -17,60 +17,103 @@
  *              [ADDED] Own link: the owner of the shared session (same `sessionId` in the real
  *              shared store) goes straight to the Map tab, without the start point choice and
  *              without joining.
+ *              [ADDED] Eligibility check before the choice ("Jonction vérifiée avant le choix du
+ *              point de départ"): the real `useJoinEligibility` runs against a real
+ *              `JoinSessionUseCase` built on a typed mock of the `ISessionShareService` port. The
+ *              tests of the "eligibility check" block make the container ready and drive
+ *              `fetchSharedSession`: checking view, one refusal per code (error view with its
+ *              `share:errors.*` message, no choice view), fail-open when the read rejects, "Try
+ *              again" running the check again, the owner's own link skipping the check. Every
+ *              other test keeps the container not ready (like the real `getContainer` before
+ *              `initContainer()`): the check throws synchronously and fails open, so those tests
+ *              land on the choice view on the first render, as before the check existed.
+ *              [MODIFIED] The i18n mock returns the same `t` on every render, like react-i18next:
+ *              a `t` recreated per render re-ran the effects depending on it and announced the
+ *              offline GPS notice twice.
  *
  * @module features/Session/screens/JoinSessionScreen/JoinSessionScreen.test
  */
 
 // [ADDED] F5 — JoinSessionScreen unit tests
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { mock, mockReset as resetPortMock } from 'jest-mock-extended';
 import React, { useState } from 'react';
 import { AccessibilityInfo, Platform } from 'react-native';
 import type { GeocodeResult } from '@entities/GeocodeResult';
 import type { Location } from '@entities/Location';
+import {
+  SHARE_TTL_GUEST_MS,
+  type SharedSession,
+  type SharedSessionMember,
+} from '@entities/SharedSession';
 import type { UseJoinStartPointResult } from '@features/Session/hooks/useJoinStartPoint';
 import JoinSessionScreen from '@features/Session/screens/JoinSessionScreen/JoinSessionScreen';
 import type { GpsFailureCode } from '@services/domain/geolocation/gpsFailureCode';
+import { CalculateMidpointUseCase } from '@services/domain/midpoint/CalculateMidpointUseCase';
+import {
+  SessionShareError,
+  type ISessionShareService,
+} from '@services/domain/sharing/ISessionShareService';
+import { JoinSessionUseCase } from '@services/domain/sharing/JoinSessionUseCase';
+import { useAuthStore } from '@state/useAuthStore';
 import { useSharedSessionStore } from '@state/useSharedSessionStore';
 
-// ─── Mock i18n (namespaces share + create) ──────────────────
-jest.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (key: string, opts?: { defaultValue?: string }) => {
-      const translations: Record<string, string> = {
-        'join.startPointTitle': "D'où pars-tu ?",
-        'join.startPointDescription': 'Indique ton point de départ.',
-        'join.locatingTitle': 'Localisation en cours…',
-        'join.selectedTitle': 'Ton point de départ',
-        'join.confirm': 'Rejoindre',
-        'join.confirmHint': 'Rejoint la session avec ce point de départ',
-        'join.change': 'Changer',
-        'join.changeHint': 'Choisis un autre point de départ',
-        'join.loadingTitle': 'Connexion à la session…',
-        'join.loadingDescription': 'Récupération du point de rencontre.',
-        'join.loadingAccessibilityLabel': 'Connexion à la session en cours',
-        'join.successTitle': 'Tu as rejoint la session',
-        'join.successDescription': 'Le point de rencontre a été recalculé.',
-        'join.openMap': 'Voir la carte',
-        'join.retry': 'Réessayer',
-        'join.retryHint': 'Relance la connexion à la session',
-        'join.cancel': 'Annuler',
-        'join.cancelHint': "Revient à l'écran de création",
-        'startPointErrors.gps_permission_denied': 'Permission de localisation refusée.',
-        'startPointErrors.gps_unavailable': 'Service de localisation indisponible.',
-        'startPointErrors.gps_timeout': 'La localisation a pris trop de temps.',
-        'startPointErrors.gps_inaccurate': 'Position trop imprécise.',
-        'startPointErrors.gps_unknown': "Impossible d'obtenir ta position.",
-        'errors.title': 'Impossible de rejoindre la session',
-        'errors.expired': 'Ce lien a expiré.',
-        'errors.not_found': 'Cette session est introuvable.',
-        'errors.unknown': 'Une erreur inattendue est survenue.',
-        'autocomplete.useGps': 'Utiliser ma position',
-        'autocomplete.addressLabel': 'Adresse',
-      };
-      return translations[key] ?? opts?.defaultValue ?? key;
-    },
-  }),
+// ─── Mock DI container ──────────────────────────────────────
+// [ADDED] Typed port mock behind a real JoinSessionUseCase (eligibility check). By default the
+// container is not ready (see beforeEach), the "eligibility check" block makes it ready.
+const mockSessionShareService = mock<ISessionShareService>();
+const mockGetContainer = jest.fn<{ joinSessionUseCase: JoinSessionUseCase }, []>();
+
+jest.mock('@services/serviceContainer', () => ({
+  getContainer: () => mockGetContainer(),
 }));
+
+// ─── Mock i18n (namespaces share + create) ──────────────────
+// [MODIFIED] A single `t` for every render (stable reference, like react-i18next).
+jest.mock('react-i18next', () => {
+  const mockT = (key: string, opts?: { defaultValue?: string }): string => {
+    const translations: Record<string, string> = {
+      'join.startPointTitle': "D'où pars-tu ?",
+      'join.startPointDescription': 'Indique ton point de départ.',
+      'join.locatingTitle': 'Localisation en cours…',
+      'join.selectedTitle': 'Ton point de départ',
+      'join.confirm': 'Rejoindre',
+      'join.confirmHint': 'Rejoint la session avec ce point de départ',
+      'join.change': 'Changer',
+      'join.changeHint': 'Choisis un autre point de départ',
+      'join.loadingTitle': 'Connexion à la session…',
+      'join.loadingDescription': 'Récupération du point de rencontre.',
+      'join.loadingAccessibilityLabel': 'Connexion à la session en cours',
+      'join.successTitle': 'Tu as rejoint la session',
+      'join.successDescription': 'Le point de rencontre a été recalculé.',
+      'join.openMap': 'Voir la carte',
+      'join.retry': 'Réessayer',
+      'join.retryHint': 'Relance la connexion à la session',
+      'join.cancel': 'Annuler',
+      'join.cancelHint': "Revient à l'écran de création",
+      'startPointErrors.gps_permission_denied': 'Permission de localisation refusée.',
+      'startPointErrors.gps_unavailable': 'Service de localisation indisponible.',
+      'startPointErrors.gps_timeout': 'La localisation a pris trop de temps.',
+      'startPointErrors.gps_inaccurate': 'Position trop imprécise.',
+      'startPointErrors.gps_unknown': "Impossible d'obtenir ta position.",
+      'errors.title': 'Impossible de rejoindre la session',
+      'errors.expired': 'Ce lien a expiré.',
+      'errors.not_found': 'Cette session est introuvable.',
+      'errors.closed': 'Cette session est terminée.',
+      'errors.full': 'Cette session est complète (5 participants maximum).',
+      'errors.unknown': 'Une erreur inattendue est survenue.',
+      'autocomplete.useGps': 'Utiliser ma position',
+      'autocomplete.addressLabel': 'Adresse',
+      // [ADDED] Eligibility check before the choice
+      'join.checkingTitle': 'Vérification de la session…',
+      'join.checkingDescription': "On vérifie que l'invitation est toujours valide.",
+      'join.checkingAccessibilityLabel': 'Vérification de la session en cours',
+      'join.recheckHint': 'Vérifie à nouveau si la session peut être rejointe',
+    };
+    return translations[key] ?? opts?.defaultValue ?? key;
+  };
+  return { useTranslation: () => ({ t: mockT }) };
+});
 
 // ─── Mock navigation ────────────────────────────────────────
 const mockReset = jest.fn();
@@ -190,6 +233,15 @@ describe('JoinSessionScreen', () => {
     jest.clearAllMocks();
     jest.spyOn(console, 'log').mockImplementation();
     jest.spyOn(console, 'error').mockImplementation();
+    jest.spyOn(console, 'warn').mockImplementation();
+    // [ADDED] Container not ready by default (like the real getContainer before initContainer):
+    // the eligibility check throws synchronously and fails open, so the choice view shows on
+    // the first render. The "eligibility check" block makes the container ready.
+    resetPortMock(mockSessionShareService);
+    mockGetContainer.mockImplementation(() => {
+      throw new Error('Container not initialized. Call initContainer() first.');
+    });
+    useAuthStore.setState({ user: null, isAuthenticated: false });
     mockSessionId = 'session-001';
     mockErrorCode = null;
     mockJoinStartPoint.initialStartLocation = null;
@@ -614,6 +666,266 @@ describe('JoinSessionScreen', () => {
       expect(cancel.props.accessibilityRole).toBe('button');
       expect(cancel.props.accessibilityLabel).toBe('Annuler');
       expect(cancel.props.accessibilityHint).toBe("Revient à l'écran de création");
+    });
+  });
+
+  // ─── [ADDED] Eligibility check before the choice ──────────
+  describe('eligibility check before the choice', () => {
+    const makeSharedMember = (id: string): SharedSessionMember => ({
+      memberId: id,
+      displayName: `User ${id}`,
+      startLocation: { latitude: 48.8566, longitude: 2.3522, formattedAddress: `Address ${id}` },
+    });
+
+    /** Shared session read by the check (the use case compares it to the real clock). */
+    const makeShared = (
+      metaOverrides: Partial<SharedSession['meta']> = {},
+      members: SharedSessionMember[] = [makeSharedMember('owner')],
+    ): SharedSession => ({
+      sessionId: 'session-001',
+      meta: {
+        createdAt: Date.now() - 1000,
+        expiresAt: Date.now() + SHARE_TTL_GUEST_MS,
+        ownerType: 'guest',
+        status: 'open',
+        ...metaOverrides,
+      },
+      members,
+    });
+
+    const fullRoster = (): SharedSessionMember[] =>
+      ['a', 'b', 'c', 'd', 'e'].map((id) => makeSharedMember(id));
+
+    beforeEach(() => {
+      const joinSessionUseCase = new JoinSessionUseCase(
+        mockSessionShareService,
+        new CalculateMidpointUseCase(),
+      );
+      mockGetContainer.mockReturnValue({ joinSessionUseCase });
+    });
+
+    /** Asserts that the check never wrote anything through the port. */
+    const expectNoPortWrite = (): void => {
+      expect(mockSessionShareService.joinSharedSession).not.toHaveBeenCalled();
+      expect(mockSessionShareService.updateMidpoint).not.toHaveBeenCalled();
+      expect(mockSessionShareService.removeMember).not.toHaveBeenCalled();
+    };
+
+    it('shows an accessible checking view, then the choice view once the session is eligible', async () => {
+      mockSessionShareService.fetchSharedSession.mockResolvedValue(makeShared());
+
+      const { getByTestId, getByText, getByLabelText, queryByTestId, findByTestId } = render(
+        <JoinSessionScreen />,
+      );
+
+      expect(getByTestId('join-screen-checking')).toBeTruthy();
+      expect(getByText('Vérification de la session…')).toBeTruthy();
+      expect(getByText("On vérifie que l'invitation est toujours valide.")).toBeTruthy();
+      const spinner = getByLabelText('Vérification de la session en cours');
+      expect(spinner.props.accessibilityRole).toBe('progressbar');
+      expect(getByTestId('join-btn-cancel')).toBeTruthy();
+      expect(queryByTestId('join-screen-choose')).toBeNull();
+      expect(queryByTestId('join-address')).toBeNull();
+
+      expect(await findByTestId('join-screen-choose')).toBeTruthy();
+      expect(queryByTestId('join-screen-checking')).toBeNull();
+      expect(mockSessionShareService.fetchSharedSession).toHaveBeenCalledTimes(1);
+      expect(mockSessionShareService.fetchSharedSession).toHaveBeenCalledWith('session-001');
+      expect(mockJoin).not.toHaveBeenCalled();
+      expectNoPortWrite();
+    });
+
+    it('goes back to the Create tab when "Cancel" is pressed on the checking view', () => {
+      mockSessionShareService.fetchSharedSession.mockReturnValue(new Promise(() => undefined));
+
+      const { getByTestId } = render(<JoinSessionScreen />);
+      fireEvent.press(getByTestId('join-btn-cancel'));
+
+      expect(mockReset).toHaveBeenCalledWith({
+        index: 0,
+        routes: [{ name: 'Tabs', params: { screen: 'Create' } }],
+      });
+    });
+
+    it.each<[string, () => SharedSession | null, string]>([
+      ['not_found', () => null, 'Cette session est introuvable.'],
+      ['expired', () => makeShared({ expiresAt: Date.now() - 1000 }), 'Ce lien a expiré.'],
+      ['closed', () => makeShared({ status: 'closed' }), 'Cette session est terminée.'],
+      [
+        'full',
+        () => makeShared({}, fullRoster()),
+        'Cette session est complète (5 participants maximum).',
+      ],
+    ])(
+      'shows the error view with the %s message, without the choice view',
+      async (_code, stored, message) => {
+        mockSessionShareService.fetchSharedSession.mockResolvedValue(stored());
+
+        const { findByTestId, getByTestId, getByText, queryByTestId } = render(
+          <JoinSessionScreen />,
+        );
+
+        expect(await findByTestId('join-screen-error')).toBeTruthy();
+        expect(getByText('Impossible de rejoindre la session')).toBeTruthy();
+        expect(getByTestId('join-error-message')).toHaveTextContent(message);
+        expect(queryByTestId('join-screen-choose')).toBeNull();
+        expect(queryByTestId('join-screen-confirm')).toBeNull();
+        expect(queryByTestId('join-address')).toBeNull();
+        expect(mockJoin).not.toHaveBeenCalled();
+        expectNoPortWrite();
+      },
+    );
+
+    it('never offers the confirm view for an ineligible session, even with a start point', async () => {
+      mockJoinStartPoint.initialStartLocation = START_LOCATION;
+      mockSessionShareService.fetchSharedSession.mockResolvedValue(
+        makeShared({ status: 'closed' }),
+      );
+
+      const { findByTestId, queryByTestId } = render(<JoinSessionScreen />);
+
+      expect(await findByTestId('join-screen-error')).toBeTruthy();
+      expect(queryByTestId('join-btn-confirm')).toBeNull();
+    });
+
+    it('exposes the refusal message as a polite live region with a recheck hint on retry', async () => {
+      mockSessionShareService.fetchSharedSession.mockResolvedValue(null);
+
+      const { findByTestId, getByTestId } = render(<JoinSessionScreen />);
+
+      await findByTestId('join-screen-error');
+      expect(getByTestId('join-error-message').props.accessibilityLiveRegion).toBe('polite');
+      const retry = getByTestId('join-btn-retry');
+      expect(retry.props.accessibilityRole).toBe('button');
+      expect(retry.props.accessibilityLabel).toBe('Réessayer');
+      expect(retry.props.accessibilityHint).toBe(
+        'Vérifie à nouveau si la session peut être rejointe',
+      );
+    });
+
+    it('announces the refusal message to VoiceOver on iOS, once', async () => {
+      const announceSpy = jest
+        .spyOn(AccessibilityInfo, 'announceForAccessibility')
+        .mockImplementation();
+      mockSessionShareService.fetchSharedSession.mockResolvedValue(
+        makeShared({ expiresAt: Date.now() - 1000 }),
+      );
+
+      const { findByTestId } = render(<JoinSessionScreen />);
+      await findByTestId('join-screen-error');
+
+      expect(announceSpy).toHaveBeenCalledTimes(1);
+      expect(announceSpy).toHaveBeenCalledWith('Ce lien a expiré.');
+    });
+
+    it('leaves the refusal message to the live region on Android', async () => {
+      const restorePlatform = jest.replaceProperty(Platform, 'OS', 'android');
+      const announceSpy = jest
+        .spyOn(AccessibilityInfo, 'announceForAccessibility')
+        .mockImplementation();
+      mockSessionShareService.fetchSharedSession.mockResolvedValue(null);
+
+      const { findByTestId } = render(<JoinSessionScreen />);
+      await findByTestId('join-screen-error');
+
+      expect(announceSpy).not.toHaveBeenCalled();
+      restorePlatform.restore();
+    });
+
+    it.each<[string, unknown]>([
+      ['a network error', new SessionShareError('net', 'network')],
+      ['invalid data', new SessionShareError('bad payload', 'invalid_data')],
+      ['an unexpected value', 'boom'],
+    ])('lets the guest choose a start point when the read fails with %s', async (_label, error) => {
+      mockSessionShareService.fetchSharedSession.mockRejectedValue(error);
+
+      const { findByTestId, queryByTestId } = render(<JoinSessionScreen />);
+
+      expect(await findByTestId('join-screen-choose')).toBeTruthy();
+      expect(queryByTestId('join-screen-error')).toBeNull();
+      expect(mockJoin).not.toHaveBeenCalled();
+    });
+
+    it('runs the check again on "Try again" and offers the choice once the session is eligible', async () => {
+      mockSessionShareService.fetchSharedSession
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(makeShared());
+
+      const { findByTestId, getByTestId } = render(<JoinSessionScreen />);
+      await findByTestId('join-screen-error');
+
+      fireEvent.press(getByTestId('join-btn-retry'));
+
+      expect(getByTestId('join-screen-checking')).toBeTruthy();
+      expect(await findByTestId('join-screen-choose')).toBeTruthy();
+      expect(mockSessionShareService.fetchSharedSession).toHaveBeenCalledTimes(2);
+      // "Try again" on a refusal found by the check never joins.
+      expect(mockJoin).not.toHaveBeenCalled();
+    });
+
+    it('shows the new refusal when the session is still not joinable after "Try again"', async () => {
+      mockSessionShareService.fetchSharedSession
+        .mockResolvedValueOnce(makeShared({ expiresAt: Date.now() - 1000 }))
+        .mockResolvedValueOnce(makeShared({ status: 'closed' }));
+
+      const { findByTestId, findByText, getByTestId } = render(<JoinSessionScreen />);
+      await findByTestId('join-screen-error');
+      expect(getByTestId('join-error-message')).toHaveTextContent('Ce lien a expiré.');
+
+      fireEvent.press(getByTestId('join-btn-retry'));
+
+      expect(await findByText('Cette session est terminée.')).toBeTruthy();
+      expect(getByTestId('join-screen-error')).toBeTruthy();
+      expect(mockJoin).not.toHaveBeenCalled();
+    });
+
+    it('does not check the session when the owner opens its own link', () => {
+      useSharedSessionStore.setState({
+        isShared: true,
+        isOwner: true,
+        sessionId: 'session-001',
+        link: 'mivro://session/session-001',
+        status: 'synced',
+      });
+
+      const { getByTestId, queryByTestId } = render(<JoinSessionScreen />);
+
+      expect(getByTestId('join-screen-own-session')).toBeTruthy();
+      expect(queryByTestId('join-screen-checking')).toBeNull();
+      expect(mockSessionShareService.fetchSharedSession).not.toHaveBeenCalled();
+    });
+
+    it('does not check the session when the session id is missing', () => {
+      mockSessionId = undefined;
+
+      const { getByTestId, queryByTestId } = render(<JoinSessionScreen />);
+
+      expect(getByTestId('join-screen-error')).toBeTruthy();
+      expect(queryByTestId('join-screen-checking')).toBeNull();
+      expect(mockSessionShareService.fetchSharedSession).not.toHaveBeenCalled();
+    });
+
+    it('drops a late answer without logging it when the screen is unmounted during the check', async () => {
+      let answer: (value: SharedSession | null) => void = () => undefined;
+      mockSessionShareService.fetchSharedSession.mockReturnValue(
+        new Promise<SharedSession | null>((resolve) => {
+          answer = resolve;
+        }),
+      );
+      const logSpy = jest.spyOn(console, 'log').mockImplementation();
+
+      const { unmount } = render(<JoinSessionScreen />);
+      expect(mockSessionShareService.fetchSharedSession).toHaveBeenCalledTimes(1);
+      unmount();
+      // The read goes through the real JoinSessionUseCase: flush every microtask it chains.
+      await act(async () => {
+        answer(null);
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      });
+
+      expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining('Join eligibility checked'));
     });
   });
 

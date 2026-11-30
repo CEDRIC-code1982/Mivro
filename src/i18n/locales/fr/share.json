@@ -29,7 +29,11 @@
     "retry": "Réessayer",
     "retryHint": "Relance la connexion à la session avec le même point de départ",
     "cancel": "Annuler",
-    "cancelHint": "Renonce à rejoindre la session et revient à l'écran de création"
+    "cancelHint": "Renonce à rejoindre la session et revient à l'écran de création",
+    "checkingTitle": "Vérification de la session…",
+    "checkingDescription": "On vérifie que l'invitation est toujours valide.",
+    "checkingAccessibilityLabel": "Vérification de la session en cours",
+    "recheckHint": "Vérifie à nouveau si la session peut être rejointe"
   },
   "startPointErrors": {
     "gps_permission_denied": "Permission de localisation refusée. Active-la dans les réglages.",

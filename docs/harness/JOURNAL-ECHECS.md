@@ -85,6 +85,7 @@
 | J-068 | Refus de localisation affiché comme un refus du service temps réel  | RÉSOLU  |
 | J-069 | Écran déplacé, ancien chemin dans l'arborescence hors `docclaims`   | RÉSOLU  |
 | J-070 | Rôle propriétaire lu après `clearShared`, chemin sans écran         | RÉSOLU  |
+| J-071 | Tests « sans avertissement après démontage » inopérants (React 19)  | RÉSOLU  |
 
 ---
 
@@ -3249,3 +3250,48 @@ tests). Une telle méthode révèle un chemin documenté mais inatteignable : la
 décrivent, l'utilisateur ne peut pas le provoquer, et le plan de test sur appareil (T9) ne peut
 pas l'exercer. Limites à trancher : les hooks consommés par d'autres hooks, les méthodes gardées
 volontairement pour une feature à venir (liste d'exceptions justifiées).
+
+## J-071 — Tests « sans avertissement après démontage » qui ne peuvent pas échouer sous React 19
+
+**Date** : 2026-11-30 · **Statut** : RÉSOLU pour l'occurrence (`fix/finitions-f5`) ; la piste de
+capteur reste à évaluer par Cédric
+
+**Observé.** Défaut trouvé par le reviewer et non par le harness : `npm run check` était vert,
+couverture comprise. Trois tests du nouveau hook `useJoinEligibility` et de `JoinSessionScreen`
+prétendaient vérifier la garde « pas de mise à jour d'état après démontage ou désactivation »
+(`if (!current) return;`), mais aucun n'échouait si l'on supprimait la garde :
+
+- « drops a late failure without warning » (`useJoinEligibility.test.tsx`) et « drops a late
+  answer without warning when the screen is unmounted » (`JoinSessionScreen.test.tsx`) n'avaient
+  qu'une assertion, `expect(errorSpy).not.toHaveBeenCalled()` sur un espion de `console.error` ;
+- « goes back to idle and ignores the pending answer when disabled mid-check » vérifiait `idle`,
+  que le hook renvoie dès qu'il est désactivé, garde ou pas.
+
+**Cause.** React 18 a supprimé l'avertissement « Can't perform a React state update on an
+unmounted component », et le projet est en React 19 : `console.error` n'est jamais appelé, que la
+garde soit là ou non. Le motif « démonter puis vérifier l'absence d'avertissement » date de React
+17 et reste répandu ; il couvre la branche pour la couverture sans rien garantir. Le troisième
+test observait une valeur dérivée de `enabled`, pas l'effet de la réponse tardive.
+
+**Correctif.** Chaque test observe désormais un effet que la garde empêche :
+
+- désactivation : l'ancienne réponse `closed` ne s'affiche pas après réactivation, le hook reste
+  `checking` jusqu'à la seconde lecture ;
+- réponse tardive après démontage : le log « Join eligibility checked » n'est pas émis, côté hook
+  et côté écran (ce dernier passe par le vrai `JoinSessionUseCase`, seul le service est mocké) ;
+- échec tardif après démontage : le `console.warn` « Eligibility check failed », déplacé derrière
+  la garde dans `useJoinEligibility.ts`, n'est pas émis.
+
+Des assertions positives vérifient que ces logs sont bien émis dans le cas nominal, pour qu'un
+libellé faux ne fasse pas passer les tests négatifs. Chaque garde a été retirée puis remise :
+sans la garde du succès, 4 tests échouent, dont les 3 ci-dessus ; sans celle de l'échec, le test
+« drops a late failure without warning » échoue.
+
+**Règle proposée.** Un test de garde (démontage, réponse périmée, désactivation) doit échouer quand
+on retire la garde : l'avoir vu échouer une fois fait partie de la preuve. Une assertion
+`not.toHaveBeenCalled()` sur `console.error` ne prouve rien sous React ≥ 18.
+
+**Piste du reviewer (à évaluer par Cédric).** Un capteur qui signale, dans un `*.test.ts(x)`, un
+`it` qui appelle `unmount()` et dont la seule assertion est `expect(<espion de console.error>)
+.not.toHaveBeenCalled()`. Le motif est purement syntaxique, donc peu sujet aux faux positifs ; le
+cas du troisième test (valeur dérivée) reste du ressort du reviewer.

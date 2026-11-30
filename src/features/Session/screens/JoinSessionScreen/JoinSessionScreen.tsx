@@ -8,6 +8,11 @@
  *              `AddressAutocomplete` molecule, wired to `useJoinStartPoint`), shows it with
  *              "Join" / "Change", then triggers `JoinSessionUseCase` (member added + midpoint
  *              recomputed). It handles the loading / error / success states (ERR-003):
+ *              - [ADDED] checking (on open, before the start point choice) → loading view while
+ *                `useJoinEligibility` reads the shared session; a session that cannot be joined
+ *                (not found / expired / closed / full) goes straight to the error view, whose
+ *                "Retry" runs the check again; a failed check (network…) lets the guest choose
+ *                a start point anyway (the join checks again)
  *              - locating (GPS) → inline status on the choice view + spinner on the GPS button
  *              - geocoding in progress / no result / geocoding network error → handled inside
  *                the AddressAutocomplete bottom sheet
@@ -44,6 +49,7 @@ import {
 import { Text } from '@components/atoms';
 import AddressAutocomplete from '@features/Session/components/AddressAutocomplete'; // [ADDED]
 import { useJoinStartPoint } from '@features/Session/hooks/useJoinStartPoint'; // [ADDED]
+import { useJoinEligibility } from '@features/Sharing/hooks/useJoinEligibility'; // [ADDED] check before the choice
 import { useSessionShare } from '@features/Sharing/hooks/useSessionShare';
 import type { RootStackParamList } from '@navigations/types';
 import { useSharedSessionStore } from '@state/useSharedSessionStore'; // [ADDED] own-link detection
@@ -153,6 +159,26 @@ const JoinSessionScreen: React.FC = () => {
     }
   }, [isOwnSession, handleOpenMap]);
 
+  // [ADDED] "Jonction vérifiée avant le choix du point de départ": the shared session is read and
+  // checked (not found / expired / closed / full) before the guest is asked for a start point.
+  // Skipped for the owner who opened its own link (sent to the map) and for an empty id (already
+  // on the error view).
+  const {
+    status: eligibilityStatus,
+    errorCode: eligibilityErrorCode,
+    recheck,
+  } = useJoinEligibility(sessionId, !isOwnSession);
+  const isCheckingEligibility = phase === 'choose' && eligibilityStatus === 'checking';
+  const isIneligible = phase === 'choose' && eligibilityStatus === 'ineligible';
+
+  // [ADDED] Same as the GPS failure: announce on iOS a refusal found by the check, which replaces
+  // the checking view without any user action.
+  useEffect(() => {
+    if (isIneligible && eligibilityErrorCode !== null && Platform.OS === 'ios') {
+      AccessibilityInfo.announceForAccessibility(t(`errors.${eligibilityErrorCode}`));
+    }
+  }, [isIneligible, eligibilityErrorCode, t]);
+
   const handleCancel = useCallback(() => {
     navigation.reset({ index: 0, routes: [{ name: 'Tabs', params: { screen: 'Create' } }] });
   }, [navigation]);
@@ -204,8 +230,30 @@ const JoinSessionScreen: React.FC = () => {
     );
   }
 
+  // ─── [ADDED] Checking the session before the choice ────────
+  if (isCheckingEligibility) {
+    return (
+      <View style={styles.root} testID="join-screen-checking">
+        <ActivityIndicator
+          size="large"
+          color={theme.color.text.brand}
+          accessibilityRole="progressbar"
+          accessibilityLabel={t('join.checkingAccessibilityLabel')}
+        />
+        <Text variant="h3" weight="bold" style={styles.title}>
+          {t('join.checkingTitle')}
+        </Text>
+        <Text variant="body" color="secondary" style={styles.description}>
+          {t('join.checkingDescription')}
+        </Text>
+        {renderCancel()}
+      </View>
+    );
+  }
+
   // ─── Start point chosen: confirm or change ─────────────────
-  if (phase === 'choose' && startLocation !== null) {
+  // [MODIFIED] Not offered when the check found that the session cannot be joined.
+  if (phase === 'choose' && !isIneligible && startLocation !== null) {
     return (
       <View style={styles.root} testID="join-screen-confirm">
         <MapPin
@@ -264,7 +312,7 @@ const JoinSessionScreen: React.FC = () => {
   }
 
   // ─── Start point choice ────────────────────────────────────
-  if (phase === 'choose') {
+  if (phase === 'choose' && !isIneligible) {
     return (
       <View style={styles.root} testID="join-screen-choose">
         <Text variant="h3" weight="bold" style={styles.title}>
@@ -348,7 +396,15 @@ const JoinSessionScreen: React.FC = () => {
   }
 
   // ─── Error ─────────────────────────────────────────────────
-  const errorMessage = t(`errors.${errorCode ?? 'unknown'}`, { defaultValue: t('errors.unknown') });
+  // [MODIFIED] Two sources: a failed join (phase 'error', code from useSessionShare, "Retry" joins
+  // again) or a refusal found by the check before the choice (code from useJoinEligibility,
+  // "Retry" runs the check again).
+  const shownErrorCode = isIneligible ? eligibilityErrorCode : errorCode;
+  const errorMessage = t(`errors.${shownErrorCode ?? 'unknown'}`, {
+    defaultValue: t('errors.unknown'),
+  });
+  const handleRetry = isIneligible ? recheck : handleJoin;
+  const retryHint = isIneligible ? t('join.recheckHint') : t('join.retryHint');
 
   return (
     <View style={styles.root} testID="join-screen-error">
@@ -360,11 +416,17 @@ const JoinSessionScreen: React.FC = () => {
       <Text variant="h3" weight="bold" style={styles.title}>
         {t('errors.title')}
       </Text>
-      <Text variant="body" color="secondary" style={styles.description}>
+      <Text
+        variant="body"
+        color="secondary"
+        style={styles.description}
+        accessibilityLiveRegion="polite"
+        testID="join-error-message"
+      >
         {errorMessage}
       </Text>
       <Pressable
-        onPress={handleJoin}
+        onPress={handleRetry}
         style={({ pressed }) => [
           styles.button,
           styles.primaryButton,
@@ -372,7 +434,7 @@ const JoinSessionScreen: React.FC = () => {
         ]}
         accessibilityRole="button"
         accessibilityLabel={t('join.retry')}
-        accessibilityHint={t('join.retryHint')}
+        accessibilityHint={retryHint}
         testID="join-btn-retry"
       >
         <Text variant="body" weight="semibold" color="onBrand">

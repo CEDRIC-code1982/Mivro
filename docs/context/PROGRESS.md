@@ -1,7 +1,42 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-11-27 (fin de session côté propriétaire : `endSession`, bouton « Terminer la session », propriétaire qui ouvre son propre lien, puis correctif de revue : drapeau `isEnding`, suppression hors ligne et délai).
+> Dernière mise à jour : 2026-11-30 (finitions F5 : brouillon vide sur la Carte, langue du géocodage inversé, jonction vérifiée avant le choix du point de départ).
+
+## Finitions F5 (2026-11-30, branche `fix/finitions-f5`)
+
+Trois items P3 du TODO, décisions de Cédric le 2026-11-30.
+
+- **Carte, brouillon vide** (« brouillon vide = aucune session ») : `MapScreen` affiche
+  « Aucune session active » pour une session sans participant, quel que soit son statut. Le
+  brouillon vide recréé par l'onglet Création après une fin de session ne fait plus afficher
+  « Calcul en attente ». Exception, validée par Cédric le 2026-11-30 : tant que le propriétaire
+  peut terminer la session partagée (`canEndSession || isEnding`), il garde l'écran d'avant, pour
+  ne pas perdre « Terminer la session ».
+- **Langue du géocodage inversé** : `useCreateSessionFlow.addByGps` et
+  `useJoinStartPoint.locateByGps` passent la langue i18n courante
+  (`getCurrentLanguage()`, nouveau dans `src/i18n/currentLanguage.ts`, sans effet de bord à l'import contrairement à `index.ts` : `i18n.resolvedLanguage`, sinon
+  `FALLBACK_LANGUAGE`), lue au moment de l'appel, au lieu de `'fr'`. Pas de `useTranslation()`
+  pour cela : le capteur `locales.keys` n'accepte que la forme `const { t } = useTranslation('ns')`.
+- **Jonction vérifiée avant le choix** (« vérifier avant le choix ») : fonction pure
+  `evaluateJoinEligibility` (`services/domain/sharing/joinEligibility.ts`), utilisée par
+  `JoinSessionUseCase.execute` (comportement inchangé) et par la nouvelle méthode
+  `JoinSessionUseCase.checkEligibility`. Hook `useJoinEligibility` ; `JoinSessionScreen` affiche
+  une vue « vérification » (`join-screen-checking`), puis le choix du point de départ, ou la vue
+  d'erreur `share:errors.*` (« Réessayer » revérifie). Lecture en échec → choix proposé
+  (fail-open). Nouvelles clés `share:join.checkingTitle`, `checkingDescription`,
+  `checkingAccessibilityLabel`, `recheckHint` (FR + EN).
+- Tests : +95 (`evaluateJoinEligibility`, `JoinSessionUseCase.checkEligibility`,
+  `useJoinEligibility`, `getCurrentLanguage`, `useCreateSessionFlow`, `useJoinStartPoint`,
+  `JoinSessionScreen`, `MapScreen`, navigation) ; 1556 → 1651, 93 → 96 suites. Pas d'ADR
+  (aucune décision d'architecture nouvelle).
+- TODO : les trois items cochés ; deux items P3 ajoutés, relevés par le testeur : propriétaire
+  d'une session partagée vidée sans `midpoint` (« Calcul en attente », sans bouton « Terminer la
+  session », antérieur au lot) et capteur `locales.keys` qui refuse
+  `const { i18n } = useTranslation()` (à soumettre à Cédric).
+- Reste à Cédric (RUNBOOK, « Vérifs device ») : lien de session terminée ou expirée → erreur sans
+  choix du point de départ ; téléphone en anglais → adresses GPS en anglais ; après « Terminer la
+  session » ou une fin vue par l'invité → « Aucune session active ».
 
 ## Fin de session côté propriétaire (2026-11-27, branche `fix/fin-de-session-proprietaire`)
 
@@ -763,13 +798,13 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 
 ---
 
-## Métriques actuelles (mesurées le 2026-11-27 pour les tests, le 2026-09-26 pour le reste)
+## Métriques actuelles (mesurées le 2026-11-30 pour les tests, le 2026-09-26 pour le reste)
 
 | Métrique                           | Valeur                                                            |
 | ---------------------------------- | ----------------------------------------------------------------- |
 | Fichiers code (`src/`, hors tests) | 124                                                               |
-| Suites de tests                    | 93                                                                |
-| Tests (cas) — `npm run check`      | 1556                                                              |
+| Suites de tests                    | 96                                                                |
+| Tests (cas) — `npm run check`      | 1651                                                              |
 | Entités core                       | 9                                                                 |
 | Ports                              | 9 (+`IBiometricService`)                                          |
 | Use cases                          | 9                                                                 |

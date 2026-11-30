@@ -16,6 +16,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
+import { getCurrentLanguage } from '@/i18n/currentLanguage'; // [ADDED] reverse geocoding language
 import type { GeocodeResult } from '@entities/GeocodeResult';
 import type { Participant } from '@entities/MidpointSession';
 import { useAuthUser } from '@features/Profile/hooks/useAuth'; // [ADDED] F7 pass 2 — avatarId of the current user
@@ -207,7 +208,8 @@ export const useCreateSessionFlow = (): UseCreateSessionFlowResult => {
       try {
         const { getCurrentLocationUseCase } = getContainer();
         const { location, addressResolved } = await getCurrentLocationUseCase.execute({
-          language: 'fr', // TODO V1: use the current i18n language
+          // [MODIFIED] Address in the app's current language, read at call time (was 'fr')
+          language: getCurrentLanguage(),
         });
 
         // [ADDED] F7 pass 2 — "my position" → carry the current user's emoji avatar on the

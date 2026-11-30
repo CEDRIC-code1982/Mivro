@@ -29,7 +29,11 @@
     "retry": "Try again",
     "retryHint": "Tries to join the session again with the same start point",
     "cancel": "Cancel",
-    "cancelHint": "Gives up joining the session and goes back to the create screen"
+    "cancelHint": "Gives up joining the session and goes back to the create screen",
+    "checkingTitle": "Checking the session…",
+    "checkingDescription": "Making sure the invitation is still valid.",
+    "checkingAccessibilityLabel": "Checking the session",
+    "recheckHint": "Checks again whether the session can be joined"
   },
   "startPointErrors": {
     "gps_permission_denied": "Location permission denied. Turn it on in the settings.",

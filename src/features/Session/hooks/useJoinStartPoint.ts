@@ -19,6 +19,7 @@
 // [ADDED] Join start point selection (GPS or address)
 import { useCallback, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
+import { getCurrentLanguage } from '@/i18n/currentLanguage'; // [ADDED] reverse geocoding language
 import type { GeocodeResult } from '@entities/GeocodeResult';
 import type { Location } from '@entities/Location';
 import { type GpsFailureCode, toGpsFailureCode } from '@services/domain/geolocation/gpsFailureCode';
@@ -109,7 +110,9 @@ export const useJoinStartPoint = (): UseJoinStartPointResult => {
     try {
       const { getCurrentLocationUseCase } = getContainer();
       const { location, addressResolved } = await getCurrentLocationUseCase.execute({
-        language: 'fr', // TODO V1: use the current i18n language (same as useCreateSessionFlow.addByGps)
+        // [MODIFIED] Address in the app's current language, read at call time (was 'fr'), same as
+        // useCreateSessionFlow.addByGps
+        language: getCurrentLanguage(),
       });
       if (requestId !== requestRef.current) return;
       setStartLocation(location);

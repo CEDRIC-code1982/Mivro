@@ -6,6 +6,10 @@
  *              computed session with map.
  *              [ADDED] "Fin de session côté propriétaire": the "End session" button (owner of a
  *              shared session only), its native confirmation, the loading and error states.
+ *              [ADDED] "Brouillon vide sur la Carte": an empty session shows "no session" whatever
+ *              its status (also the empty draft the Create tab recreates after a reset, an owner's
+ *              "End" or a member's remote end), one participant shows "not computed", and the
+ *              owner of a shared session left empty (or still ending it) keeps "End session".
  *
  * @module features/Session/screens/MapScreen/MapScreen.integration.test
  */
@@ -294,6 +298,116 @@ describe('MapScreen integration', () => {
 
     expect(screen.getByTestId('map-screen-not-computed')).toBeTruthy();
     expect(screen.getByText('Calcul en attente')).toBeTruthy();
+  });
+
+  // [ADDED] "Brouillon vide sur la Carte": a session without any participant counts as no
+  // session, except while the owner can still end the shared session.
+  describe('empty session', () => {
+    const emptyDraft: MidpointSession = { ...draftSession, participants: [] };
+    // Owner whose shared roster was emptied: the midpoint read from the shared meta is kept.
+    const emptyComputed: MidpointSession = { ...computedSession, participants: [] };
+
+    it('shows "Aucune session active" for an empty draft', () => {
+      useSessionStore.setState({ session: emptyDraft });
+
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      expect(screen.getByTestId('map-screen-empty')).toBeTruthy();
+      expect(screen.getByText('Aucune session active')).toBeTruthy();
+      expect(screen.queryByTestId('map-screen-not-computed')).toBeNull();
+    });
+
+    it('shows "Aucune session active" for an empty session whatever its status', () => {
+      useSessionStore.setState({ session: emptyComputed });
+
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      expect(screen.getByTestId('map-screen-empty')).toBeTruthy();
+      expect(screen.queryByTestId('map-screen')).toBeNull();
+    });
+
+    it('shows "Calcul en attente" as soon as there is one participant', () => {
+      useSessionStore.setState({ session: draftSession });
+
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      expect(draftSession.participants).toHaveLength(1);
+      expect(screen.getByTestId('map-screen-not-computed')).toBeTruthy();
+      expect(screen.queryByTestId('map-screen-empty')).toBeNull();
+    });
+
+    it('shows "Aucune session active" for the empty draft recreated after a reset', () => {
+      useSessionStore.setState({ session: computedSession });
+      // End of a shared session (resetSession) then the mounted Create tab recreates its draft.
+      act(() => {
+        useSessionStore.getState().resetSession();
+        useSessionStore.getState().createSession();
+      });
+      expect(useSessionStore.getState().session).toMatchObject({
+        status: 'draft',
+        participants: [],
+      });
+
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      expect(screen.getByTestId('map-screen-empty')).toBeTruthy();
+      expect(screen.queryByText('Calcul en attente')).toBeNull();
+    });
+
+    it('switches from the map to "Aucune session active" when the draft is recreated while mounted', () => {
+      useSessionStore.setState({ session: computedSession });
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+      expect(screen.getByTestId('map-screen')).toBeTruthy();
+
+      act(() => {
+        useSessionStore.getState().resetSession();
+        useSessionStore.getState().createSession();
+      });
+
+      expect(screen.getByTestId('map-screen-empty')).toBeTruthy();
+      expect(screen.queryByText('Calcul en attente')).toBeNull();
+    });
+
+    it('keeps the "End session" button for the owner of a shared session whose roster was emptied', () => {
+      useSessionStore.setState({ session: emptyComputed });
+      useSharedSessionStore.setState({
+        isShared: true,
+        isOwner: true,
+        sessionId: 'session-001',
+        link: 'mivro://session/session-001',
+        status: 'synced',
+      });
+
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      expect(screen.queryByTestId('map-screen-empty')).toBeNull();
+      expect(screen.getByTestId('map-btn-end-session')).toBeTruthy();
+    });
+
+    it('keeps the "End session" button while the end is in progress, even once unshared', () => {
+      useSessionStore.setState({ session: emptyComputed });
+      useSharedSessionStore.setState({ isShared: false, isOwner: false, isEnding: true });
+
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      expect(screen.queryByTestId('map-screen-empty')).toBeNull();
+      expect(screen.getByTestId('map-btn-end-session')).toBeTruthy();
+    });
+
+    it('shows "Aucune session active" to a member of a shared session left empty', () => {
+      useSessionStore.setState({ session: emptyComputed });
+      useSharedSessionStore.setState({
+        isShared: true,
+        isOwner: false,
+        sessionId: 'session-001',
+        status: 'synced',
+      });
+
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      expect(screen.getByTestId('map-screen-empty')).toBeTruthy();
+      expect(screen.queryByTestId('map-btn-end-session')).toBeNull();
+    });
   });
 
   it('shows SessionMapView and footer when session is computed', () => {
@@ -593,6 +707,26 @@ describe('MapScreen integration', () => {
         expect(screen.getByText('Aucune session active')).toBeTruthy();
       });
 
+      // [ADDED] "Brouillon vide sur la Carte"
+      it('member: still shows "Aucune session active" once the Create tab recreates its draft', () => {
+        useSharedSessionStore.setState({
+          isShared: true,
+          isOwner: false,
+          sessionId: 'session-001',
+        });
+        render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+        act(() => {
+          capturedHandler?.(null);
+        });
+        act(() => {
+          useSessionStore.getState().createSession();
+        });
+
+        expect(screen.getByTestId('map-screen-empty')).toBeTruthy();
+        expect(screen.queryByText('Calcul en attente')).toBeNull();
+      });
+
       it('owner: neither stops the tracking nor alerts', () => {
         useSharedSessionStore.setState({
           isShared: true,
@@ -716,6 +850,23 @@ describe('MapScreen integration', () => {
         });
         expect(useSharedSessionStore.getState().isShared).toBe(false);
         expect(useSessionStore.getState().session).toBeNull();
+      });
+
+      // [ADDED] "Brouillon vide sur la Carte"
+      it('still shows "Aucune session active" once the Create tab recreates its empty draft', async () => {
+        render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+        await pressConfirm(openConfirmation());
+        await waitFor(() => {
+          expect(useSessionStore.getState().session).toBeNull();
+        });
+        act(() => {
+          useSessionStore.getState().createSession();
+        });
+
+        expect(screen.getByTestId('map-screen-empty')).toBeTruthy();
+        expect(screen.queryByText('Calcul en attente')).toBeNull();
+        expect(screen.queryByTestId('map-btn-end-session')).toBeNull();
       });
 
       it('shows a disabled, busy button with a spinner while the session is ending', async () => {

@@ -253,7 +253,15 @@ const MapScreen: React.FC = () => {
   }, []);
 
   // ─── Case 1: no session ────────────────────────────────────
-  if (!session) {
+  // [MODIFIED] "Brouillon vide sur la Carte": a session without any participant counts as no
+  // session, whatever its status. The Create tab recreates an empty draft as soon as the session
+  // is reset (end of a shared session, seen by a guest or ended by its owner), which used to show
+  // "Calculation pending" here. Exception: the owner of a still shared session keeps the screen
+  // below, so the "End session" button (and its failure message) never vanishes while the remote
+  // session exists.
+  const isEmptySession =
+    session !== null && session.participants.length === 0 && !canEndSession && !isEnding;
+  if (!session || isEmptySession) {
     return (
       <View style={styles.emptyContainer} testID="map-screen-empty">
         <EmptyState
