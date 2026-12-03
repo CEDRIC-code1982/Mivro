@@ -1,7 +1,25 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-12-03 (finitions Anonymous Auth : `onError` sur les deux ports d'abonnement, « Réessayer » sur la Carte, `EndSessionErrorCode`, forme de `meta/midpoint`).
+> Dernière mise à jour : 2026-12-03 (audit npm : `ws`, `websocket-driver`, `cross-spawn` mis à jour dans leurs plages).
+
+## Audit npm, J-040 lot 6 — `ws`, `websocket-driver`, `cross-spawn` (2026-12-03, branche `chore/audit-ws-websocket-driver`)
+
+Le capteur `audit` a bloqué le pre-push de `fix/finitions-anonymous-auth` sur huit avis publiés
+en amont (GHSA-37g9-w4hg-h9qr, GHSA-7487-9gcw-9w8w, GHSA-9g4r-f5gq-qjrr, GHSA-c4gv-fww2-jp3r,
+GHSA-ghv9-86vm-4v8m, GHSA-j7r2-xppq-m353, GHSA-v36f-rjg3-3v46, GHSA-v674-7268-hvqh). Correctif
+ciblé validé par Cédric (« on suit tes recos ») : `npm update ws websocket-driver cross-spawn`,
+lockfile seul, dans les plages déjà déclarées.
+
+- `ws` 7.5.13 → 7.5.14 et 6.2.6 → 6.2.7 ; `websocket-driver` 0.7.5 → 0.8.3 (tire
+  `websocket-extensions` 0.1.4 → 0.3.0) ; `cross-spawn` 7.0.6 → 7.1.2. Toutes transitives :
+  `ws` via Metro, `react-native`, `react-devtools-core` et la CLI React Native, `cross-spawn` via
+  ESLint, Jest (`execa`) et la CLI, `websocket-driver`
+  via `@react-native-firebase/app` → SDK JS `firebase` → `@firebase/database` → `faye-websocket`
+  (transport Node de ce SDK). Aucun paquet natif, aucun code applicatif touché.
+- Écartés : `npm audit fix` complet (58 changements, dont `i18next` dans l'app), acceptation dans
+  `audit-accepted.json`, build natif dédié.
+- `scripts/harness.lock` rescellé par Cédric pour le nouveau lockfile.
 
 ## Finitions Anonymous Auth (2026-12-03, branche `fix/finitions-anonymous-auth`)
 

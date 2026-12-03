@@ -291,6 +291,11 @@ Procédure détaillée : `RUNBOOK.md > Harness`. Décision : ADR-016.
       (GHSA-4528-x5fx-h6hg). `decode-uri-component` (GHSA-qr28-fpjm-wq7f) était atteint par le deep
       linking `mivro://`, via `query-string` : la mise à jour de `@react-navigation/*` (core 7.24.0,
       qui n'utilise plus `query-string`) le fait disparaître, au lieu de l'accepter.
+- [x] ~~**J-040 lot 6**~~ : le 2026-12-03, huit nouveaux avis bloquaient le pre-push de
+      `fix/finitions-anonymous-auth`. Ils sont corrigés dans les plages déclarées, par le lockfile
+      seul (`npm update ws websocket-driver cross-spawn`, branche `chore/audit-ws-websocket-driver`) :
+      `ws` 7.5.14 et 6.2.7, `websocket-driver` 0.8.3 (avec `websocket-extensions` 0.3.0),
+      `cross-spawn` 7.1.2. Rien d'accepté dans `scripts/audit-accepted.json`.
 - [x] ~~Session déverrouillée : retirer de `scripts/audit-accepted.json` l'avis
       `GHSA-vfj7-8cjw-p6xm`~~ → retiré le 2026-11-02 (lot 5) ; verrou refait par Cédric le même jour (`33a25dd`).
 - [ ] ⚠️ À SPÉCIFIER AVEC CÉDRIC : montée React Native 0.85 → 0.86+ (ferme les avis acceptés de
