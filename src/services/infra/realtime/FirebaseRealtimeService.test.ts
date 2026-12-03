@@ -477,7 +477,7 @@ describe('FirebaseRealtimeService', () => {
 
   // ─── publishLocation ──────────────────────────────────────
   describe('publishLocation', () => {
-    it('arms onDisconnect (isOnline=false + uid) BEFORE writing', async () => {
+    it('writes the position BEFORE arming onDisconnect (isOnline=false + uid)', async () => {
       const callOrder: string[] = [];
       const disconnectUpdate = jest.fn().mockImplementation(() => {
         callOrder.push('onDisconnect.update');
@@ -491,9 +491,10 @@ describe('FirebaseRealtimeService', () => {
 
       await service.publishLocation(SESSION_ID, PARTICIPANT_ID, validLocation);
 
-      // The rules check the deferred write when it is armed: without uid it would be refused.
+      // The rules check an armed merge child by child against stored data: armed on a node that
+      // does not exist yet, it is refused (J-072, databaseRules.rules.test.ts).
       expect(disconnectUpdate).toHaveBeenCalledWith({ isOnline: false, uid: UID });
-      expect(callOrder).toEqual(['onDisconnect.update', 'update']);
+      expect(callOrder).toEqual(['update', 'onDisconnect.update']);
     });
 
     it('writes the correct path with uid, serverTimestamp and isOnline=true', async () => {
@@ -563,6 +564,15 @@ describe('FirebaseRealtimeService', () => {
       );
     });
 
+    it('does not arm onDisconnect when the position write fails', async () => {
+      mockUpdate.mockRejectedValue(new Error('permission denied by security rules'));
+
+      await expect(
+        service.publishLocation(SESSION_ID, PARTICIPANT_ID, validLocation),
+      ).rejects.toMatchObject({ code: 'permission_denied' });
+      expect(mockOnDisconnect).not.toHaveBeenCalled();
+    });
+
     it('does NOT leak raw coordinates nor the uid into logs', async () => {
       const logSpy = jest.spyOn(console, 'log');
 
@@ -599,6 +609,87 @@ describe('FirebaseRealtimeService', () => {
         path: `sessions/${SESSION_ID}/participants/${PARTICIPANT_ID}`,
       });
       expect(callOrder).toEqual(['cancel', 'remove']);
+    });
+
+    // J-072: a publish arms its onDisconnect only after its write is acknowledged. A cancel sent
+    // in between cancels nothing, and the late arming outlives the removal (ghost node).
+    describe('with a publish still in flight', () => {
+      /**
+       * Holds the position write until the test releases it, and records the call order.
+       *
+       * @param outcome - How the held write settles
+       * @returns The release function and the recorded call order
+       */
+      const holdPositionWrite = (
+        outcome: 'resolve' | 'reject',
+      ): { release: () => void; callOrder: string[] } => {
+        const callOrder: string[] = [];
+        let release: () => void = () => undefined;
+        mockUpdate.mockImplementation(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              callOrder.push('update');
+              release = () =>
+                outcome === 'resolve'
+                  ? resolve()
+                  : reject(new Error('permission denied by security rules'));
+            }),
+        );
+        mockOnDisconnect.mockReturnValue({
+          update: jest.fn().mockImplementation(() => {
+            callOrder.push('onDisconnect.update');
+            return Promise.resolve();
+          }),
+          cancel: jest.fn().mockImplementation(() => {
+            callOrder.push('cancel');
+            return Promise.resolve();
+          }),
+        });
+        mockRemove.mockImplementation(() => {
+          callOrder.push('remove');
+          return Promise.resolve();
+        });
+        return { release: () => release(), callOrder };
+      };
+
+      it('waits for the arming before cancelling it, then removes the node', async () => {
+        const { release, callOrder } = holdPositionWrite('resolve');
+
+        const publishing = service.publishLocation(SESSION_ID, PARTICIPANT_ID, validLocation);
+        const leaving = service.leaveSession(SESSION_ID, PARTICIPANT_ID);
+        await flushPromises();
+        expect(callOrder).toEqual(['update']);
+
+        release();
+        await Promise.all([publishing, leaving]);
+
+        expect(callOrder).toEqual(['update', 'onDisconnect.update', 'cancel', 'remove']);
+      });
+
+      it('still cancels and removes when the publish in flight fails', async () => {
+        const { release, callOrder } = holdPositionWrite('reject');
+
+        const publishing = service.publishLocation(SESSION_ID, PARTICIPANT_ID, validLocation);
+        const leaving = service.leaveSession(SESSION_ID, PARTICIPANT_ID);
+        await flushPromises();
+        expect(callOrder).toEqual(['update']);
+        release();
+
+        await expect(publishing).rejects.toMatchObject({ code: 'permission_denied' });
+        await expect(leaving).resolves.toBeUndefined();
+        expect(callOrder).toEqual(['update', 'cancel', 'remove']);
+      });
+
+      it('does not wait for a publish of another participant', async () => {
+        const { release, callOrder } = holdPositionWrite('resolve');
+
+        const publishing = service.publishLocation(SESSION_ID, 'other-participant', validLocation);
+        await service.leaveSession(SESSION_ID, PARTICIPANT_ID);
+
+        expect(callOrder).toEqual(['update', 'cancel', 'remove']);
+        release();
+        await publishing;
+      });
     });
 
     it('waits for the identity before touching the database', async () => {

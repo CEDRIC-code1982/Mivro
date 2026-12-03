@@ -41,6 +41,7 @@
       "@babel/core",
       "@babel/preset-env",
       "@babel/runtime",
+      "@firebase/rules-unit-testing",
       "@react-native-community/cli",
       "@react-native-community/cli-platform-android",
       "@react-native-community/cli-platform-ios",

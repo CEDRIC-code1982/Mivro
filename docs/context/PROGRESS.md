@@ -1,7 +1,62 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-12-03 (audit npm : `ws`, `websocket-driver`, `cross-spawn` mis à jour dans leurs plages).
+> Dernière mise à jour : 2026-12-03 (tests des règles RTDB sur l'émulateur Firebase, ADR-018 ;
+> correctif `publishLocation`, J-072).
+
+## Tests des règles RTDB sur l'émulateur Firebase (2026-12-03, branche `test/regles-rtdb-emulateur`)
+
+Jusqu'ici, `databaseRules.test.ts` ne figeait que le texte de `database.rules.json`. Les six
+points validés par Cédric (« on suit tes recos ») sont tracés par ADR-018.
+
+- **Outillage (fichiers du harness, posés par Cédric)** : dépendance de dev
+  `@firebase/rules-unit-testing` 5.0.2 (pair `firebase` ^12, satisfait par le `firebase` 12.15
+  hissé ; la 6.x exige ^13), autorisée dans `scripts/allowed-dependencies.json` ; script
+  `npm run test:rules` (`firebase emulators:exec --only database --project demo-mivro`, via le
+  `firebase-tools` global) ; `jest.rules.config.js` (Node, `*.rules.test.ts`) ; la suite
+  principale et `test:unit` ignorent `*.rules.test.ts` ; `scripts/harness.lock` rescellé.
+- **Bug de production trouvé par la suite (J-072), corrigé dans ce lot** : `publishLocation`
+  armait `onDisconnect().update({ isOnline: false, uid })` **avant** sa première écriture. Le
+  serveur contrôle une écriture différée dès qu'elle est armée, champ par champ, contre les
+  données en base : sur un nœud absent, `isOnline` est vu sans `uid` et `.write` le refuse, même
+  si le merge porte `uid`. Comme `publishLocation` est la seule écriture qui crée le nœud, chaque
+  publication échouait, propriétaire compris, depuis le déploiement des règles du 2026-12-03.
+  Diagnostic par sept cas temporaires sur l'émulateur (préparation refusée sur un nœud neuf, la
+  position seule acceptée, tout accepté une fois le nœud créé). Correctif retenu par Cédric
+  (option a) : la position d'abord, puis `onDisconnect` armé. Fenêtre connue : le serveur
+  oublie l'armement une fois exécuté, donc après chaque (re)connexion, une coupure entre
+  l'écriture et l'armement laisse le participant affiché en ligne jusqu'à l'envoi suivant, ou
+  indéfiniment si l'app meurt entre les deux. Écartés : `onDisconnect().set` (efface la dernière position à la déconnexion) et
+  l'assouplissement des règles (nœud sans propriétaire). Test unitaire de l'ordre inversé, et
+  nouveau cas : pas d'armement si l'écriture échoue.
+- **Course envoi / départ (3e revue), corrigée** : avec le nouvel ordre, un départ pendant un
+  envoi en vol pouvait annuler avant l'armement, qui survivait alors à la suppression (nœud
+  fantôme à la coupure suivante). L'adapter garde les envois en vol par nœud, et
+  `leaveSession` les attend, échecs compris, avant d'annuler. Trois tests unitaires.
+- **Suite `databaseRules.rules.test.ts`** (46 cas) : refus hors connexion et hors `sessions` ;
+  création multi-chemins de `createSharedSession`, `ownerUid` forcé, champs requis, valeurs et clés
+  inconnues ; champs de `meta` figés, même pour le propriétaire ; forme de `midpoint` et rayon ;
+  suppression de la session par le propriétaire seul ; membres et participants écrits sous leur
+  `uid` seulement, retirés par eux ou par le propriétaire (clause propriétaire prouvée sur un nœud
+  stampé d'un autre `uid`), `uid` effacé par son titulaire refusé ; `publishLocation` (la position,
+  puis `onDisconnect` armé), et refus d'armer un `onDisconnect` sur un nœud neuf, avec ou sans
+  `uid` ; séquences de l'item TODO
+  (création sur des participants déjà là, re-partage, re-création après la fin, point GPS et
+  membre orphelins, `meta` réduite au midpoint refusée).
+- **Comportements connus figés en `assertSucceeds`** : un inconnu connecté peut déplacer le
+  midpoint (le lot `memberUids` le basculera), ou l'effacer en réécrivant `meta` à l'identique ;
+  re-création d'une session sous un id supprimé ; écritures orphelines après la fin.
+- **Écart au TODO** : un re-partage par le propriétaire avec la même `meta` est accepté (et efface
+  le midpoint) ; seul un re-partage avec de nouvelles dates est refusé. README corrigé.
+- **Revue** : 1re passe CHANGES_REQUESTED (retrait par le propriétaire non prouvé, README du
+  re-partage, compte de cas, raisons de refus dans les titres, cas `uid: null`), corrigée.
+  Piste de test de mutation des règles notée dans ADR-018, pour Cédric.
+- `databaseRules.test.ts` : en-tête mis à jour (la suite d'évaluation existe désormais).
+- **`npm run test:rules`** lancé par Cédric (le sandbox de l'agent ne peut pas lancer
+  `firebase-tools`, qui écrit dans `~/.config`) : 44/45 au premier passage, qui a montré J-072,
+  puis 46/46 avec le correctif, le 2026-12-03.
+- **Reste à Cédric** : `npm run test:rules` avant chaque déploiement des règles, push, puis le test temps réel sur appareil avec un build qui
+  porte le correctif. Les règles ne changent pas : rien à redéployer.
 
 ## Audit npm, J-040 lot 6 — `ws`, `websocket-driver`, `cross-spawn` (2026-12-03, branche `chore/audit-ws-websocket-driver`)
 
@@ -918,7 +973,7 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 | ---------------------------------- | ---------------------------------------------------------------------- |
 | Fichiers code (`src/`, hors tests) | 124                                                                    |
 | Suites de tests                    | 98                                                                     |
-| Tests (cas) — `npm run check`      | 1913                                                                   |
+| Tests (cas) — `npm run check`      | 1917                                                                   |
 | Entités core                       | 9                                                                      |
 | Ports                              | 10 (+`IAnonymousAuthService`, 2026-11-30)                              |
 | Use cases                          | 9                                                                      |

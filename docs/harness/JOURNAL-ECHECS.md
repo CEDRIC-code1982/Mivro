@@ -86,6 +86,7 @@
 | J-069 | Écran déplacé, ancien chemin dans l'arborescence hors `docclaims`   | RÉSOLU  |
 | J-070 | Rôle propriétaire lu après `clearShared`, chemin sans écran         | RÉSOLU  |
 | J-071 | Tests « sans avertissement après démontage » inopérants (React 19)  | RÉSOLU  |
+| J-072 | `publishLocation` refusé : `onDisconnect` armé sur un nœud absent   | RÉSOLU  |
 
 ---
 
@@ -3295,3 +3296,54 @@ on retire la garde : l'avoir vu échouer une fois fait partie de la preuve. Une 
 `it` qui appelle `unmount()` et dont la seule assertion est `expect(<espion de console.error>)
 .not.toHaveBeenCalled()`. Le motif est purement syntaxique, donc peu sujet aux faux positifs ; le
 cas du troisième test (valeur dérivée) reste du ressort du reviewer.
+
+## J-072 — `publishLocation` refusé à chaque envoi : `onDisconnect` armé sur un nœud absent
+
+**Date** : 2026-12-03 · **Statut** : RÉSOLU côté client (`test/regles-rtdb-emulateur`) ; la règle
+proposée reste à appliquer par Cédric
+
+**Observé.** Défaut trouvé par la nouvelle suite `databaseRules.rules.test.ts` (ADR-018), au
+premier `npm run test:rules` lancé par Cédric : 44 cas sur 45, et le cas qui rejoue
+`publishLocation` refusé (`PERMISSION_DENIED`). Sept cas de diagnostic temporaires ont isolé
+l'étape : `onDisconnect().update({ isOnline: false, uid })` et
+`child('isOnline').onDisconnect().set(false)` sont refusés sur un nœud absent ; `onDisconnect().update({ uid })` seul,
+`onDisconnect().set({ isOnline: false, uid })` et l'écriture de la position sont acceptés ; une
+fois le nœud créé, tout passe. `publishLocation` armait l'écriture différée **avant** sa première
+écriture, et c'est la seule écriture du client qui crée le nœud du participant : chaque envoi
+échouait, propriétaire compris, depuis le déploiement des règles Anonymous Auth du 2026-12-03.
+`npm run check`, le reviewer et les tests de l'adapter étaient verts.
+
+**Cause.** Le serveur contrôle un `onDisconnect().update` dès qu'il est armé, **champ par champ**,
+contre les données en base, et non comme un nœud fusionné : sur un nœud absent, `isOnline` est vu
+sans `uid`, et `.write` (`newData.uid === auth.uid` pour un nœud neuf) le refuse, même si le merge
+porte `uid`. Le commentaire de l'adapter et le README des règles supposaient l'inverse (« sans
+`uid`, elle serait refusée » sous-entendait « avec `uid`, elle passe »). Les tests de l'adapter
+mockent `firebase/database` et ne vérifiaient que l'ordre des appels, dans le mauvais sens. La
+règle de J-066 (tester les séquences réelles sur l'émulateur) n'était pas encore outillée quand
+les règles Anonymous Auth ont été écrites et déployées.
+
+**Correctif.** Option retenue par Cédric : la position d'abord, puis `onDisconnect` armé sur le
+nœud existant (fenêtre connue : le serveur oublie l'armement une fois exécuté, donc après chaque
+(re)connexion, une coupure entre l'écriture et l'armement laisse le participant affiché en
+ligne jusqu'à l'envoi suivant, ou indéfiniment si l'app meurt entre les deux). Test unitaire de l'ordre inversé, cas « pas
+d'armement si l'écriture échoue », et deux cas sur l'émulateur : la séquence corrigée acceptée,
+l'armement sur un nœud neuf refusé avec ou sans `uid`. Les règles sont inchangées.
+
+**Course trouvée par la revue suivante, corrigée dans le même lot.** Le nouvel ordre ouvrait
+une course avec `leaveSession`, que `useRealtimeTracking.stop` appelle sans attendre un envoi
+en vol. Ordre possible côté serveur : la position, l'annulation (rien d'armé), l'armement
+(accepté, le nœud existe), la suppression. L'armement survivait au départ, et la coupure
+suivante recréait un nœud fantôme. Correctif retenu par Cédric : l'adapter garde les envois en
+vol par nœud, et `leaveSession` les attend (échecs compris) avant d'annuler. Trois tests
+unitaires (départ pendant un envoi réussi, pendant un envoi en échec, envoi d'un autre
+participant non attendu), dont les deux premiers échouent sans l'attente.
+
+**Règle proposée (à appliquer par Cédric).** Pas de `firebase deploy --only database` sans un
+`npm run test:rules` vert sur le même arbre, et tout changement d'un chemin RTDB écrit par un
+adapter s'accompagne du cas émulateur qui rejoue ses écritures dans l'ordre du code. Un
+changement d'ordre des écritures d'une méthode s'accompagne aussi d'un test de ses
+entrelacements avec les autres méthodes du même adapter qui écrivent le même chemin
+(ici `publishLocation` et `leaveSession`). Le capteur
+naturel est `test:rules` dans la CI, au retour de GitHub Actions (ADR-018, point 5) ; en
+attendant, le reviewer exige la sortie de `test:rules` quand le diff touche `database.rules.json`
+ou un adapter RTDB.

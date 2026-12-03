@@ -193,7 +193,8 @@ docs-site/docs/
 │   ├── ADR-014-feature-first-services-layout.md
 │   ├── ADR-015-feature-local-components.md
 │   ├── ADR-016-harness-trust-boundary.md
-│   └── ADR-017-firebase-anonymous-auth-rtdb.md
+│   ├── ADR-017-firebase-anonymous-auth-rtdb.md
+│   └── ADR-018-rtdb-rules-emulator-tests.md
 └── api/                       # Généré par TypeDoc
 ```
 

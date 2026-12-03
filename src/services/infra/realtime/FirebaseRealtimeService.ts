@@ -79,6 +79,14 @@ const PARTICIPANTS_NODE = 'participants';
  *   const unsub = service.subscribeToSession(sessionId, onUpdate);
  */
 export class FirebaseRealtimeService implements IRealtimeService {
+  /**
+   * [ADDED] Publishes still in flight, per participant node path. {@link leaveSession} waits for
+   * them before cancelling the onDisconnect: a publish arms it only after its write is
+   * acknowledged, so a cancel sent in between would cancel nothing, and the arming that follows
+   * would outlive the node removal (ghost node replayed at the next disconnection, J-072).
+   */
+  private readonly pendingPublishes = new Map<string, Set<Promise<void>>>();
+
   // [MODIFIED] Anonymous Auth — the identity service is injected first (required dependency).
   constructor(
     private readonly authService: IAnonymousAuthService,
@@ -180,10 +188,30 @@ export class FirebaseRealtimeService implements IRealtimeService {
    * @param sessionId - Session identifier
    * @param participantId - Participant identifier
    * @param location - Location to publish
+   * @returns Resolves once the position is written and the onDisconnect armed
    * @throws {RealtimeError} If the publish fails (`auth_unavailable` if the anonymous identity
    *         cannot be obtained)
    */
   async publishLocation(
+    sessionId: string,
+    participantId: string,
+    location: RealtimeLocationUpdate,
+  ): Promise<void> {
+    // [ADDED] Tracked so that leaveSession can wait for it (see `pendingPublishes`).
+    const publish = this.writeLocation(sessionId, participantId, location);
+    this.trackPublish(this.participantPath(sessionId, participantId), publish);
+    return publish;
+  }
+
+  /**
+   * Writes the participant node, then arms its onDisconnect ({@link publishLocation}'s body).
+   *
+   * @param sessionId - Session identifier
+   * @param participantId - Participant identifier
+   * @param location - Location to publish
+   * @throws {RealtimeError} If the publish fails
+   */
+  private async writeLocation(
     sessionId: string,
     participantId: string,
     location: RealtimeLocationUpdate,
@@ -193,16 +221,14 @@ export class FirebaseRealtimeService implements IRealtimeService {
       const uid = await this.authService.ensureSignedIn();
       const participantRef = ref(this.db(), this.participantPath(sessionId, participantId));
 
-      // Arms onDisconnect BEFORE writing: on connection loss the server flips isOnline back to
-      // false automatically (best-effort, idempotent).
-      // [MODIFIED] Anonymous Auth: the deferred write carries the uid too. On the first publish
-      // the node does not exist yet, and the rules check the onDisconnect write when it is armed:
-      // without `uid` it would be refused (node `.validate` requires `uid`, `.write` requires
-      // `newData.uid === auth.uid` for a new node).
-      await onDisconnect(participantRef).update({ isOnline: false, uid });
-
       // Atomic write of the participant node (update = merge, other keys are not removed).
       // serverTimestamp() = server clock (anti-cheat).
+      // [MODIFIED] RTDB rules emulator tests (2026-12-03): written BEFORE arming onDisconnect.
+      // The server checks an armed onDisconnect merge when it is armed, child by child, against
+      // the data already stored: on a node that does not exist yet, the `isOnline` child is seen
+      // without `uid`, and `.write` (`newData.uid === auth.uid` for a new node) refuses it, even
+      // when the merge carries `uid`. Arming first made every publish fail, since this write is
+      // the only one that creates the node (JOURNAL-ECHECS J-072, `databaseRules.rules.test.ts`).
       await update(participantRef, {
         uid, // [ADDED] Anonymous Auth — immutable owner of the node (rules)
         latitude: location.latitude,
@@ -212,6 +238,17 @@ export class FirebaseRealtimeService implements IRealtimeService {
         isOnline: true,
         updatedAt: serverTimestamp(),
       });
+
+      // Arms onDisconnect once the node exists: on connection loss the server flips isOnline
+      // back to false automatically (best-effort, idempotent, re-armed on every publish).
+      // Known window: the server forgets an armed onDisconnect once it has run it, so after each
+      // (re)connection, a connection lost between the write above and this call leaves the
+      // participant shown online until its next publish, or indefinitely if the app dies in
+      // between.
+      // [MODIFIED] Anonymous Auth: the deferred write carries the uid too, so that a node
+      // recreated by a replay (ghost node, see leaveSession) keeps its owner, who can still
+      // remove it.
+      await onDisconnect(participantRef).update({ isOnline: false, uid });
 
       // ⚠️ GDPR: log WITHOUT raw coordinates nor uid
       console.log(
@@ -234,11 +271,17 @@ export class FirebaseRealtimeService implements IRealtimeService {
    * A failed cancel is logged and reported but does not prevent the removal; only a failed
    * sign-in or removal makes the method throw.
    *
+   * [ADDED] Waits first for the publishes of this node still in flight (failed ones included):
+   * since a publish arms the onDisconnect after its write, a cancel sent before that arming would
+   * cancel nothing and leave a ghost node (J-072). Callers stop publishing before leaving
+   * (`useRealtimeTracking.stop` tears the location watch down first).
+   *
    * @param sessionId - Session identifier
    * @param participantId - Participant identifier
    * @throws {RealtimeError} If sign-in or removal fails (`auth_unavailable`, `network`, …)
    */
   async leaveSession(sessionId: string, participantId: string): Promise<void> {
+    await this.waitForPendingPublishes(this.participantPath(sessionId, participantId));
     try {
       // [ADDED] Anonymous Auth — the rules only let a signed-in client remove its own node.
       await this.authService.ensureSignedIn();
@@ -291,6 +334,37 @@ export class FirebaseRealtimeService implements IRealtimeService {
       return getDatabase(getApp(), url);
     }
     return getDatabase(getApp());
+  }
+
+  /**
+   * Records a publish as in flight for a node, until it settles.
+   *
+   * @param path - Participant node path
+   * @param publish - Publish promise (its rejection is still handled by the caller)
+   */
+  private trackPublish(path: string, publish: Promise<void>): void {
+    const pending = this.pendingPublishes.get(path) ?? new Set<Promise<void>>();
+    pending.add(publish);
+    this.pendingPublishes.set(path, pending);
+    const settle = (): void => {
+      pending.delete(publish);
+      if (pending.size === 0 && this.pendingPublishes.get(path) === pending) {
+        this.pendingPublishes.delete(path);
+      }
+    };
+    publish.then(settle, settle);
+  }
+
+  /**
+   * Waits until every publish in flight for a node has settled, whatever its outcome.
+   *
+   * @param path - Participant node path
+   */
+  private async waitForPendingPublishes(path: string): Promise<void> {
+    const pending = this.pendingPublishes.get(path);
+    if (pending !== undefined) {
+      await Promise.allSettled([...pending]);
+    }
   }
 
   /**

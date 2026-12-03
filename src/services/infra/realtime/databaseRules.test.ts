@@ -2,10 +2,10 @@
  * @file databaseRules.test.ts
  * @description Structural tests of the Realtime Database security rules (`database.rules.json`).
  *
- *              These tests pin the shape of the rules, not their runtime evaluation: running the
- *              rules needs the Firebase emulator (`@firebase/rules-unit-testing`), which is not a
- *              project dependency (see TODO.md, "Tests des règles RTDB"). The reasoning behind each
- *              grant is in `database.rules.README.md`.
+ *              These tests pin the shape of the rules, not their runtime evaluation. The runtime
+ *              twin is `databaseRules.rules.test.ts`, run on the Firebase emulator by
+ *              `npm run test:rules` only, outside `npm run check` (ADR-018). The reasoning behind
+ *              each grant is in `database.rules.README.md`.
  *
  *              [MODIFIED] Anonymous Auth: reads and writes require a signed-in client
  *              (`auth != null`), the session level only grants the owner's deletion, member and

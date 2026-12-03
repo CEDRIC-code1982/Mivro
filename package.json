@@ -11,7 +11,7 @@
     "test": "jest --watch",
     "test:ci": "jest --ci --coverage",
     "test:coverage": "jest --coverage",
-    "test:unit": "jest --testPathIgnorePatterns \"/node_modules/\" \"/src/test-utils/\" \"\\\\.integration\\\\.test\\\\.tsx?$\"",
+    "test:unit": "jest --testPathIgnorePatterns \"/node_modules/\" \"/src/test-utils/\" \"\\\\.integration\\\\.test\\\\.tsx?$\" \"\\\\.rules\\\\.test\\\\.ts$\"",
     "test:integration": "jest --testPathPattern \"\\\\.integration\\\\.test\\\\.tsx?$\"",
     "lint": "eslint . --no-eslintrc -c .eslintrc.js --ext .ts,.tsx,.js,.jsx,.mjs,.cjs --max-warnings 0",
     "lint:fix": "eslint . --no-eslintrc -c .eslintrc.js --ext .ts,.tsx,.js,.jsx,.mjs,.cjs --max-warnings 0 --fix",
@@ -37,7 +37,8 @@
     "pods": "cd ios && rm -rf Pods/ && rm -rf build && rm -rf Podfile.lock && bundle install && bundle exec pod install && cd ..",
     "android-clean": "cd android && rm -rf app/.cxx && rm -rf app/build && ./gradlew --stop && ./gradlew clean && cd ..",
     "ios-clean": "cd ios && rm -rf build/ && rm -rf Pods/ && rm -rf Podfile.lock && cd ..",
-    "clear": "rm -rf $TMPDIR/react-native-packager-cache-* &&  rm -rf $TMPDIR/metro-bundler-cache-* && rm -rf node_modules/ && npm cache clean --force &&  npm install && npm start -- --reset-cache"
+    "clear": "rm -rf $TMPDIR/react-native-packager-cache-* &&  rm -rf $TMPDIR/metro-bundler-cache-* && rm -rf node_modules/ && npm cache clean --force &&  npm install && npm start -- --reset-cache",
+    "test:rules": "firebase emulators:exec --only database --project demo-mivro \"jest -c jest.rules.config.js --runInBand\""
   },
   "lint-staged": {
     "*.{ts,tsx,js,jsx,mjs,cjs}": [
@@ -88,6 +89,7 @@
     "@babel/core": "^7.25.2",
     "@babel/preset-env": "^7.25.3",
     "@babel/runtime": "^7.25.0",
+    "@firebase/rules-unit-testing": "^5.0.2",
     "@react-native-community/cli": "20.1.0",
     "@react-native-community/cli-platform-android": "20.1.0",
     "@react-native-community/cli-platform-ios": "20.1.0",
