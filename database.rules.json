@@ -27,6 +27,7 @@
             ".validate": "newData.isString() && (!data.exists() || data.val() === newData.val()) && (data.exists() || newData.val() === auth.uid)"
           },
           "midpoint": {
+            ".validate": "newData.hasChildren(['latitude', 'longitude'])",
             "latitude": {
               ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90"
             },

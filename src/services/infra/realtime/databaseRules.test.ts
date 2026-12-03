@@ -123,6 +123,19 @@ const immutableMetaFields = Object.entries(session.meta)
   .map(([field]) => field)
   .sort();
 
+/**
+ * Extracts the children listed by a `newData.hasChildren([...])` rule.
+ *
+ * @param rule - `.validate` rule of a node
+ * @returns The required children, in the order of the rule; empty if the rule lists none
+ */
+const requiredChildren = (rule: string): string[] => {
+  const list = /hasChildren\(\[([^\]]*)\]\)/.exec(rule)?.[1] ?? '';
+  return Array.from(list.matchAll(/'([^']+)'/g)).flatMap(([, child]) =>
+    child === undefined ? [] : [child],
+  );
+};
+
 /** Meta fields that the `.write` rule of meta requires to still exist after any write. */
 const requiredMetaFields = Array.from(
   session.meta['.write'].matchAll(/'([^']+)'/g),
@@ -236,6 +249,55 @@ describe('database.rules.json', () => {
 
       expect(mutable).toEqual(['midpoint', 'midpointRadius']);
       expect(session.meta.midpoint.$other['.validate']).toBe(false);
+    });
+
+    // [ADDED] "Forme de `meta/midpoint`": the child rules only validate the children that are
+    // written, so `{ latitude }` alone used to be accepted and left a midpoint without longitude.
+    describe('midpoint shape', () => {
+      const midpointRule = session.meta.midpoint['.validate'];
+
+      /**
+       * Evaluates the `newData.hasChildren([...])` rule of `meta/midpoint` against a payload.
+       *
+       * @param payload - Value written at `meta/midpoint`
+       * @returns true if every required child is present
+       */
+      const acceptsMidpoint = (payload: Record<string, number>): boolean =>
+        requiredChildren(midpointRule).every((child) => child in payload);
+
+      it('requires both latitude and longitude', () => {
+        expect(midpointRule).toBe("newData.hasChildren(['latitude', 'longitude'])");
+        expect(requiredChildren(midpointRule)).toEqual(['latitude', 'longitude']);
+      });
+
+      it('rejects a midpoint with latitude only, or longitude only', () => {
+        expect(acceptsMidpoint({ latitude: 48.85 })).toBe(false);
+        expect(acceptsMidpoint({ longitude: 2.34 })).toBe(false);
+        expect(acceptsMidpoint({})).toBe(false);
+      });
+
+      it('accepts a midpoint with both coordinates', () => {
+        expect(acceptsMidpoint({ latitude: 48.85, longitude: 2.34 })).toBe(true);
+      });
+
+      it('still accepts the payload written by updateMidpoint', () => {
+        // Same shape as pinned in FirebaseSessionShareService.test.ts › updateMidpoint.
+        const updateMidpointPayload = {
+          midpoint: { latitude: 48.85, longitude: 2.34 },
+          midpointRadius: 1234,
+        };
+        const writtenFields = Object.keys(updateMidpointPayload).sort();
+        const mutableFields = Object.keys(session.meta)
+          .filter((key) => !key.startsWith('.') && !key.startsWith('$'))
+          .filter((field) => !immutableMetaFields.includes(field))
+          .sort();
+
+        expect(writtenFields).toEqual(mutableFields);
+        expect(acceptsMidpoint(updateMidpointPayload.midpoint)).toBe(true);
+        // Each coordinate still has its own range rule.
+        expect(session.meta.midpoint.latitude['.validate']).toContain('newData.isNumber()');
+        expect(session.meta.midpoint.longitude['.validate']).toContain('newData.isNumber()');
+      });
     });
   });
 

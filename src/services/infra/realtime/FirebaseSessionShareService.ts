@@ -18,7 +18,8 @@
  *              - create: writes meta (+ [ADDED] `ownerUid`) + members (+ [ADDED] `uid`), one
  *                path per member (multi-path update, does not touch participants)
  *              - join: adds a member (+ [ADDED] `uid`) under members/{memberId}
- *              - fetch / subscribe: reads meta + members, **validates via Zod** (TS-004)
+ *              - fetch / subscribe: reads meta + members, **validates via Zod** (TS-004);
+ *                [ADDED] a subscription that fails afterwards calls its `onError` once
  *              - updateMidpoint: updates meta/midpoint + meta/midpointRadius
  *              - removeMember: removes members/{memberId} (GDPR, best-effort,
  *                never rejects)
@@ -66,6 +67,7 @@ import {
   type ISessionShareService,
   type SessionShareErrorCode,
   type SessionShareUnsubscribe,
+  type SharedSessionErrorHandler,
   type SharedSessionUpdateHandler,
 } from '@services/domain/sharing/ISessionShareService';
 
@@ -208,20 +210,27 @@ export class FirebaseSessionShareService implements ISessionShareService {
   /**
    * Subscribes to a shared session's changes (meta + members).
    *
+   * [MODIFIED] A failure after this method has returned (anonymous sign-in refused, listener
+   * cancelled by the server, listener that could not be attached) is mapped, logged, reported to
+   * the crash reporter and passed to `onError`: once per subscription, and never after
+   * unsubscribing. No new attempt is made here.
+   *
    * @param sessionId - Session identifier
    * @param onUpdate - Handler called on each change
+   * @param onError - [ADDED] Optional handler called once if the subscription fails afterwards
    * @returns Unsubscribe function
    * @throws {SessionShareError} If the subscription cannot be established
    */
   subscribeToSharedSession(
     sessionId: string,
     onUpdate: SharedSessionUpdateHandler,
+    onError?: SharedSessionErrorHandler,
   ): SessionShareUnsubscribe {
     // [MODIFIED] Anonymous Auth: the database reference is built synchronously (a missing
     // Firebase configuration still throws here), but the listener is only attached once the
     // anonymous identity is available. Unsubscribing before that cancels the pending attachment;
     // a sign-in failure goes through the same path as a subscription refused by Firebase (mapped
-    // to `auth_unavailable`, logged).
+    // to `auth_unavailable`, logged, reported, passed to `onError`).
     let sessionRef: ReturnType<typeof ref>;
     try {
       sessionRef = ref(this.db(), this.sessionPath(sessionId));
@@ -230,7 +239,22 @@ export class FirebaseSessionShareService implements ISessionShareService {
     }
 
     let cancelled = false;
+    let failed = false;
     let detach: (() => void) | null = null;
+
+    // [ADDED] "Abonnement dont la connexion anonyme échoue": the failure used to be reported only,
+    // and the screen kept waiting for updates that would never come. It is now passed to
+    // `onError` too, once per subscription (a listener cancelled by the server is dead, nothing
+    // follows), and dropped once the caller has unsubscribed. Still reported once, as before.
+    const fail = (error: unknown): void => {
+      if (cancelled || failed) {
+        return;
+      }
+      failed = true;
+      const mapped = this.mapError(error, 'subscribeToSharedSession');
+      this.report(mapped);
+      onError?.(mapped);
+    };
 
     const attach = (): void => {
       if (cancelled) {
@@ -244,8 +268,8 @@ export class FirebaseSessionShareService implements ISessionShareService {
             onUpdate(this.parseSession(sessionId, snapshot.val()));
           },
           (error) => {
-            const mapped = this.mapError(error, 'subscribeToSharedSession');
-            this.report(mapped);
+            // cancelCallback: listener refused or cut by the server (e.g. permission_denied)
+            fail(error);
           },
         );
         console.log(
@@ -253,16 +277,11 @@ export class FirebaseSessionShareService implements ISessionShareService {
             'Subscribed to shared session',
         );
       } catch (error: unknown) {
-        this.report(this.mapError(error, 'subscribeToSharedSession'));
+        fail(error);
       }
     };
 
-    this.authService.ensureSignedIn().then(attach, (error: unknown) => {
-      if (cancelled) {
-        return;
-      }
-      this.report(this.mapError(error, 'subscribeToSharedSession'));
-    });
+    this.authService.ensureSignedIn().then(attach, fail);
 
     return () => {
       cancelled = true;

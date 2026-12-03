@@ -26,6 +26,16 @@ import type { RealtimeLocationUpdate, RealtimeParticipant } from '@entities/Real
 export type RealtimeUpdateHandler = (participants: readonly RealtimeParticipant[]) => void;
 
 /**
+ * [ADDED] Callback invoked when a subscription to a session's participants fails after it was set
+ * up: the anonymous identity could not be obtained, or the server cancelled the listener (for
+ * example `permission_denied`). Called at most once per subscription, never after unsubscribing.
+ * No new attempt is made automatically: the caller re-subscribes to try again.
+ *
+ * @param error - Typed real-time error (`auth_unavailable`, `permission_denied`, `network`…)
+ */
+export type RealtimeErrorHandler = (error: RealtimeError) => void;
+
+/**
  * Unsubscribe function returned by {@link IRealtimeService.subscribeToSession}.
  */
 export type Unsubscribe = () => void;
@@ -34,9 +44,11 @@ export type Unsubscribe = () => void;
  * Abstract port for the real-time location service.
  *
  * @example
- *   const unsub = realtimeService.subscribeToSession(sessionId, (participants) => {
- *     setParticipants(participants);
- *   });
+ *   const unsub = realtimeService.subscribeToSession(
+ *     sessionId,
+ *     (participants) => setParticipants(participants),
+ *     (error) => showRetry(error.code),
+ *   );
  *   await realtimeService.publishLocation(sessionId, participantId, location);
  *   // …later
  *   await realtimeService.leaveSession(sessionId, participantId);
@@ -49,12 +61,24 @@ export interface IRealtimeService {
    * The handler is called with the current state then on every change. Data is validated via
    * Zod before being passed (TS-004); invalid entries are skipped (and reported).
    *
+   * [MODIFIED] A failure that happens after this method has returned (anonymous sign-in refused,
+   * listener cancelled by the server) is reported to the crash reporter and passed to `onError`,
+   * once per subscription and never after the returned function has been called. No new attempt
+   * is made automatically: once `onError` has fired, no update will follow, and the caller
+   * re-subscribes to try again.
+   *
    * @param sessionId - Session identifier
    * @param onUpdate - Handler called on each change
+   * @param onError - [ADDED] Optional handler called once if the subscription fails afterwards
    * @returns Unsubscribe function
-   * @throws {RealtimeError} If the subscription cannot be established
+   * @throws {RealtimeError} If the subscription cannot be established (synchronously, e.g.
+   *         `not_configured`)
    */
-  subscribeToSession(sessionId: string, onUpdate: RealtimeUpdateHandler): Unsubscribe;
+  subscribeToSession(
+    sessionId: string,
+    onUpdate: RealtimeUpdateHandler,
+    onError?: RealtimeErrorHandler,
+  ): Unsubscribe;
 
   /**
    * Publishes the participant's current position in the session.

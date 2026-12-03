@@ -46,6 +46,9 @@
     "title": "Session terminée",
     "message": "Cette session est terminée ou a expiré. Les adresses des autres participants ont été effacées de ton appareil."
   },
+  "sync": {
+    "error": "La session n'est plus synchronisée. {{reason}}"
+  },
   "end": {
     "action": "Terminer la session",
     "actionHint": "Supprime la session pour tous les participants, avec leurs adresses de départ",

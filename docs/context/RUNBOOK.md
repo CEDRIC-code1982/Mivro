@@ -248,11 +248,13 @@ côté invité, et vérifier que le midpoint est recalculé et affiché chez les
 | --------------------------- | ----------------------------------------------------------------------------- |
 | `/sessions/$sessionId/meta` | écriture seulement si `createdAt`, `expiresAt`, `ownerType`, `status` restent |
 
-### ⏳ Anonymous Auth : fournisseur, build natif, vidage, règles (branche `fix/anonymous-auth`, 2026-11-30)
+### ⏳ Anonymous Auth : fournisseur, build natif, vidage, règles (branches `fix/anonymous-auth`, 2026-11-30, et `fix/finitions-anonymous-auth`, 2026-12-03)
 
 Les règles exigent désormais une identité anonyme Firebase (ADR-017) : lecture `auth != null`,
-`meta.ownerUid` et champ `uid` dans chaque membre et participant. Ce déploiement **remplace** les
-deux redéploiements ⏳ ci-dessus : `database.rules.json` les contient. `@react-native-firebase/auth`
+`meta.ownerUid` et champ `uid` dans chaque membre et participant. Depuis le 2026-12-03, elles
+exigent aussi `latitude` et `longitude` ensemble dans `meta/midpoint`. **Un seul déploiement**
+couvre le tout, une fois `fix/finitions-anonymous-auth` fusionnée ; il **remplace** aussi les deux
+redéploiements ⏳ ci-dessus : `database.rules.json` les contient. `@react-native-firebase/auth`
 est déjà ajouté (liste autorisée, `npm install`, `pod install`, relock : fait le 2026-11-30).
 
 **L'ordre compte.** Les règles refusent tout client non connecté : un build sans l'authentification
@@ -262,8 +264,8 @@ perd l'accès à la base dès le déploiement (pas d'utilisateur en production, 
    compte `cedric.pineau007` : **Authentication** (bouton « Commencer » si c'est la première
    fois) → onglet **Sign-in method** → **Anonyme** → activer → **Enregistrer**. Sans cette étape,
    `signInAnonymously` est refusé et tout le partage affiche « Connexion au service … impossible ».
-2. **Build natif** avec l'authentification, sur chaque appareil de test (une fois la branche
-   fusionnée) :
+2. **Build natif** avec l'authentification, sur chaque appareil de test (une fois les deux
+   branches fusionnées) :
 
    ```bash
    npm run ios
@@ -273,14 +275,15 @@ perd l'accès à la base dès le déploiement (pas d'utilisateur en production, 
 3. **Vider `sessions`** — console Firebase → **Realtime Database** → **Données** → nœud
    `sessions` → supprimer. Les sessions écrites avant n'ont ni `ownerUid` ni `uid` : plus personne
    ne pourrait les modifier ni les supprimer sous les nouvelles règles.
-4. **Déployer les règles** :
+4. **Déployer les règles**, une seule fois (Anonymous Auth et forme de `midpoint` ensemble) :
 
    ```bash
    firebase deploy --only database
    ```
 
 5. **Vérifier sur deux appareils** (liste « Anonymous Auth » de « Vérifs device » plus bas) :
-   créer, partager, rejoindre, suivre, terminer ; puis l'échec d'authentification en mode avion.
+   créer, partager, rejoindre, suivre, terminer ; puis l'échec d'authentification en mode avion,
+   et la coupure réseau pendant une session partagée.
 
 | Chemin après redéploiement                      | Accès                                                                                      |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------ |
@@ -454,7 +457,7 @@ Prérequis : **Google Play Console (25 $ une fois)**.
 2. `.env` contient `FIREBASE_DATABASE_URL=https://mivro-40125-default-rtdb.europe-west1.firebasedatabase.app/`.
 3. **Déployer les bonnes règles RTDB** (⚠️ pas les règles all-deny), après avoir activé le
    fournisseur **Anonyme** et installé un build avec l'authentification (ordre : « Anonymous
-   Auth » plus haut) :
+   Auth » plus haut ; c'est le même déploiement unique, pas un second) :
    ```bash
    firebase use mivro-40125
    firebase deploy --only database        # publie database.rules.json
@@ -510,6 +513,14 @@ Après le déploiement ci-dessus (fournisseur, build, vidage, règles), sur deux
       « Réessayer » ; couper le mode avion, « Réessayer » → la jonction passe.
 - [ ] Téléphone en **anglais** : même cas → « Could not connect to the sharing service. Check
       your connection and try again. »
+- [ ] **Coupure réseau pendant une session partagée** (`fix/finitions-anonymous-auth`,
+      2026-12-03) : les deux appareils dans la session, positions partagées, mode avion sur l'un →
+      **aucun** message « La session n'est plus synchronisée » ni bouton « Réessayer » ne doit
+      apparaître : l'identité anonyme est gardée et RTDB attend le réseau sans couper l'écoute ;
+      la session reste affichée. Couper le mode avion → roster, midpoint et marqueurs se remettent
+      à jour seuls. Le message et « Réessayer » ne viennent que d'un vrai échec d'abonnement
+      (connexion anonyme refusée, écoute coupée par le serveur) : pas de geste simple pour le
+      provoquer à la main, il est couvert par les tests (adapters, hooks, `MapScreen`).
 
 ### Filet RGPD (avant la beta, pas avant les tests)
 

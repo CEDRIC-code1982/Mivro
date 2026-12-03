@@ -42,6 +42,16 @@ export type SessionShareUnsubscribe = () => void;
 export type SharedSessionUpdateHandler = (session: SharedSession | null) => void;
 
 /**
+ * [ADDED] Callback invoked when a subscription to a shared session fails after it was set up:
+ * the anonymous identity could not be obtained, or the server cancelled the listener (for example
+ * `permission_denied`). Called at most once per subscription, never after unsubscribing. No new
+ * attempt is made automatically: the caller re-subscribes to try again.
+ *
+ * @param error - Typed sharing error (`auth_unavailable`, `permission_denied`, `network`…)
+ */
+export type SharedSessionErrorHandler = (error: SessionShareError) => void;
+
+/**
  * Result of creating a shared session.
  */
 export interface CreateSharedSessionResult {
@@ -108,14 +118,23 @@ export interface ISessionShareService {
    * The handler is called immediately with the current state then on each
    * change. Data is validated via Zod (TS-004).
    *
+   * [MODIFIED] A failure that happens after this method has returned (anonymous sign-in refused,
+   * listener cancelled by the server) is reported to the crash reporter and passed to `onError`,
+   * once per subscription and never after the returned function has been called. No new attempt
+   * is made automatically: once `onError` has fired, no update will follow, and the caller
+   * re-subscribes to try again.
+   *
    * @param sessionId - Session identifier
    * @param onUpdate - Handler called on each change
+   * @param onError - [ADDED] Optional handler called once if the subscription fails afterwards
    * @returns Unsubscribe function
-   * @throws {SessionShareError} If the subscription cannot be established
+   * @throws {SessionShareError} If the subscription cannot be established (synchronously, e.g.
+   *         `not_configured`)
    */
   subscribeToSharedSession(
     sessionId: string,
     onUpdate: SharedSessionUpdateHandler,
+    onError?: SharedSessionErrorHandler,
   ): SessionShareUnsubscribe;
 
   /**
@@ -194,6 +213,65 @@ export type SessionShareErrorCode =
   | 'invalid_data'
   | 'auth_unavailable' // [ADDED] Anonymous Auth
   | 'unknown';
+
+/**
+ * [ADDED] Error codes the end of a shared session (`deleteSharedSession`) can produce: the
+ * adapter maps a Firebase failure to `permission_denied`, `network`, `not_configured` or
+ * `unknown`, an anonymous sign-in failure to `auth_unavailable`, and rejects with `network` when
+ * offline or past its delay. Each code has a message under `share.end.errors.*`.
+ */
+export type EndSessionErrorCode = Extract<
+  SessionShareErrorCode,
+  'not_configured' | 'network' | 'permission_denied' | 'auth_unavailable' | 'unknown'
+>;
+
+/**
+ * Codes of {@link EndSessionErrorCode}. `satisfies Record<EndSessionErrorCode, true>` binds the
+ * list to the type: a code added to the type but not here fails to compile, instead of being
+ * silently narrowed to `unknown` by {@link toEndSessionErrorCode}.
+ */
+const END_SESSION_ERROR_CODE_FLAGS = {
+  not_configured: true,
+  network: true,
+  permission_denied: true,
+  auth_unavailable: true,
+  unknown: true,
+} as const satisfies Record<EndSessionErrorCode, true>;
+
+/** Codes of {@link EndSessionErrorCode}, checked at runtime by {@link toEndSessionErrorCode}. */
+const END_SESSION_ERROR_CODES: ReadonlySet<string> = new Set<string>(
+  Object.keys(END_SESSION_ERROR_CODE_FLAGS),
+);
+
+/**
+ * Type guard for {@link EndSessionErrorCode}.
+ *
+ * @param code - Code to check
+ * @returns true if the code belongs to {@link EndSessionErrorCode}
+ */
+const isEndSessionErrorCode = (code: string): code is EndSessionErrorCode =>
+  END_SESSION_ERROR_CODES.has(code);
+
+/**
+ * [ADDED] Narrows any error code to the codes the end of a session can show: a code outside
+ * {@link EndSessionErrorCode} (a sharing code the deletion is not expected to produce, or any
+ * other string) falls back to `unknown`, which has a message.
+ *
+ * Pure function.
+ *
+ * @param code - Error code raised by the end of the session
+ * @returns The same code if it is an {@link EndSessionErrorCode}, `unknown` otherwise
+ *
+ * @example
+ *   toEndSessionErrorCode('network'); // 'network'
+ *   toEndSessionErrorCode('not_found'); // 'unknown'
+ */
+export const toEndSessionErrorCode = (code: string): EndSessionErrorCode => {
+  if (isEndSessionErrorCode(code)) {
+    return code;
+  }
+  return 'unknown';
+};
 
 /**
  * Typed business error for the session sharing service.

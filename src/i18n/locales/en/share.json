@@ -46,6 +46,9 @@
     "title": "Session ended",
     "message": "This session has ended or expired. The other participants' addresses were removed from your device."
   },
+  "sync": {
+    "error": "The session is no longer synced. {{reason}}"
+  },
   "end": {
     "action": "End session",
     "actionHint": "Deletes the session for all participants, along with their start addresses",

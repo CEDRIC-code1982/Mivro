@@ -10,6 +10,9 @@
  *              its status (also the empty draft the Create tab recreates after a reset, an owner's
  *              "End" or a member's remote end), one participant shows "not computed", and the
  *              owner of a shared session left empty (or still ending it) keeps "End session".
+ *              [ADDED] "Abonnement dont la connexion anonyme échoue": the sync message with its
+ *              cause, the session kept shown, and the single "Retry" button for both
+ *              subscriptions.
  *
  * @module features/Session/screens/MapScreen/MapScreen.integration.test
  */
@@ -27,6 +30,8 @@ import MapScreen from '@features/Session/screens/MapScreen/MapScreen';
 import {
   SessionShareError,
   type CreateSharedSessionResult,
+  type SessionShareErrorCode,
+  type SharedSessionErrorHandler,
   type SharedSessionUpdateHandler,
 } from '@services/domain/sharing/ISessionShareService'; // [ADDED] F5
 import { useAuthStore } from '@state/useAuthStore'; // [ADDED] F5
@@ -90,6 +95,12 @@ jest.mock('react-i18next', () => ({
         'share:end.errors.network': 'Connexion perdue : la session n’a pas pu être terminée.',
         'share:end.errors.unknown': 'La session n’a pas pu être terminée. Réessaie.',
         'common:actions.cancel': 'Annuler',
+        // [ADDED] "Abonnement dont la connexion anonyme échoue" — share:sync.* + common retry
+        'share:sync.error': `La session n'est plus synchronisée. ${String(opts?.reason ?? '')}`,
+        'share:errors.permission_denied': "Tu n'as pas accès à cette session.",
+        'share:errors.auth_unavailable': 'Connexion au service de partage impossible.',
+        'realtime:errors.permission_denied': 'Accès au suivi en direct refusé.',
+        'common:errors.boundary.retry': 'Réessayer',
       };
       const fallback = typeof opts?.defaultValue === 'string' ? opts.defaultValue : key;
       return translations[key] ?? fallback;
@@ -101,8 +112,20 @@ jest.mock('react-i18next', () => ({
 // ─── Mock F4 — real-time hook + auth ────────────────────────
 const mockStart = jest.fn();
 const mockStop = jest.fn();
+// [ADDED] "Abonnement dont la connexion anonyme échoue": failed subscription + its retry.
+let mockIsSubscriptionFailed = false;
+// [ADDED] "Finitions Anonymous Auth": the failure is the cause shown (no GPS or publish failure
+// takes precedence over it).
+let mockIsSubscriptionErrorShown = false;
+const mockRetrySubscription = jest.fn();
 jest.mock('@features/Sharing/hooks/useRealtimeTracking', () => ({
-  useRealtimeTracking: () => ({ start: mockStart, stop: mockStop }),
+  useRealtimeTracking: () => ({
+    start: mockStart,
+    stop: mockStop,
+    isSubscriptionFailed: mockIsSubscriptionFailed,
+    isSubscriptionErrorShown: mockIsSubscriptionErrorShown,
+    retrySubscription: mockRetrySubscription,
+  }),
 }));
 
 const mockAuthUser = { type: 'guest', id: 'p-alice', displayName: 'Alice', createdAt: 'now' };
@@ -242,6 +265,8 @@ describe('MapScreen integration', () => {
     mockNavigate.mockClear();
     mockStart.mockClear();
     mockStop.mockClear();
+    mockIsSubscriptionFailed = false;
+    mockIsSubscriptionErrorShown = false;
 
     // [ADDED] F5 — the live subscription returns a mockable unsubscribe.
     mockSubscribeToSharedSession.mockReturnValue(mockUnsubscribe);
@@ -612,6 +637,7 @@ describe('MapScreen integration', () => {
 
       expect(mockSubscribeToSharedSession).toHaveBeenCalledWith(
         'session-001',
+        expect.any(Function),
         expect.any(Function),
       );
     });
@@ -1170,6 +1196,250 @@ describe('MapScreen integration', () => {
       });
 
       expect(screen.queryByTestId('map-realtime-error')).toBeNull();
+    });
+  });
+
+  // ─── Failed subscriptions + "Retry" ───────────────────────
+  // [ADDED] "Abonnement dont la connexion anonyme échoue"
+  describe('failed subscriptions', () => {
+    let announceSpy: jest.SpyInstance;
+    let capturedErrorHandler: SharedSessionErrorHandler | undefined;
+
+    /**
+     * Fails the current shared session subscription.
+     *
+     * @param code - Sharing error code passed to onError
+     */
+    const failSync = (code: SessionShareErrorCode = 'permission_denied'): void => {
+      act(() => {
+        capturedErrorHandler?.(new SessionShareError('Listener cancelled', code));
+      });
+    };
+
+    beforeEach(() => {
+      capturedErrorHandler = undefined;
+      mockSubscribeToSharedSession.mockImplementation(
+        (
+          _sessionId: string,
+          _handler: SharedSessionUpdateHandler,
+          errorHandler?: SharedSessionErrorHandler,
+        ) => {
+          capturedErrorHandler = errorHandler;
+          return mockUnsubscribe;
+        },
+      );
+      useSessionStore.setState({ session: computedSession });
+      useSharedSessionStore.setState({ isShared: true, sessionId: 'session-001' });
+      announceSpy = jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation();
+    });
+
+    it('shows neither the message nor the button while both subscriptions work', () => {
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      expect(screen.queryByTestId('map-sync-error')).toBeNull();
+      expect(screen.queryByTestId('map-btn-retry-subscription')).toBeNull();
+    });
+
+    it('shows the sync message with its cause, as a polite alert', () => {
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      failSync();
+
+      const message = screen.getByTestId('map-sync-error');
+      expect(message).toHaveTextContent(
+        "La session n'est plus synchronisée. Tu n'as pas accès à cette session.",
+      );
+      expect(message.props.accessibilityRole).toBe('alert');
+      expect(message.props.accessibilityLiveRegion).toBe('polite');
+    });
+
+    it('shows the cause of a refused anonymous sign-in', () => {
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      failSync('auth_unavailable');
+
+      expect(screen.getByTestId('map-sync-error')).toHaveTextContent(
+        "La session n'est plus synchronisée. Connexion au service de partage impossible.",
+      );
+    });
+
+    it('falls back to the unknown cause for an untranslated code', () => {
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      failSync('expired');
+
+      expect(screen.getByTestId('map-sync-error')).toHaveTextContent(
+        "La session n'est plus synchronisée. Une erreur inattendue est survenue.",
+      );
+    });
+
+    it('keeps the session shown in its last state', () => {
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      failSync();
+
+      expect(screen.getByTestId('map-session')).toBeTruthy();
+      expect(screen.getByTestId('map-footer')).toBeTruthy();
+      expect(screen.getByText('Point de rencontre suggéré')).toBeTruthy();
+      expect(useSharedSessionStore.getState().isShared).toBe(true);
+      expect(useSessionStore.getState().session).toBe(computedSession);
+      expect(mockStop).not.toHaveBeenCalled();
+      expect(alertSpy).not.toHaveBeenCalled();
+    });
+
+    it('announces the sync message to VoiceOver on iOS', () => {
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      failSync();
+
+      expect(announceSpy).toHaveBeenCalledWith(
+        "La session n'est plus synchronisée. Tu n'as pas accès à cette session.",
+      );
+    });
+
+    it('leaves the sync announcement to the live region on Android', () => {
+      const restorePlatform = jest.replaceProperty(Platform, 'OS', 'android');
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      failSync();
+
+      expect(screen.getByTestId('map-sync-error')).toBeTruthy();
+      expect(announceSpy).not.toHaveBeenCalled();
+      restorePlatform.restore();
+    });
+
+    it('shows a "Retry" button with the button role when the sync fails', () => {
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      failSync();
+
+      const button = screen.getByTestId('map-btn-retry-subscription');
+      expect(button.props.accessibilityRole).toBe('button');
+      expect(button.props.accessibilityLabel).toBe('Réessayer');
+      expect(screen.getByText('Réessayer')).toBeTruthy();
+    });
+
+    it('"Retry" re-subscribes the shared session only, then hides the message and the button', () => {
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+      failSync();
+      expect(mockSubscribeToSharedSession).toHaveBeenCalledTimes(1);
+
+      fireEvent.press(screen.getByTestId('map-btn-retry-subscription'));
+
+      expect(mockUnsubscribe).toHaveBeenCalledTimes(1);
+      expect(mockSubscribeToSharedSession).toHaveBeenCalledTimes(2);
+      expect(mockRetrySubscription).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('map-sync-error')).toBeNull();
+      expect(screen.queryByTestId('map-btn-retry-subscription')).toBeNull();
+    });
+
+    it('shows the button when the subscription to the others fails, and "Retry" retries it only', () => {
+      useRealtimeStore.setState({
+        sessionId: 'session-001',
+        trackingErrorCode: 'permission_denied',
+      });
+      mockIsSubscriptionFailed = true;
+      mockIsSubscriptionErrorShown = true;
+      mockRetrySubscription.mockImplementationOnce(() => {
+        mockIsSubscriptionFailed = false;
+        mockIsSubscriptionErrorShown = false;
+        useRealtimeStore.getState().setTrackingError(null);
+      });
+
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      expect(screen.getByTestId('map-realtime-error')).toHaveTextContent(
+        'Accès au suivi en direct refusé.',
+      );
+      expect(screen.queryByTestId('map-sync-error')).toBeNull();
+      const button = screen.getByTestId('map-btn-retry-subscription');
+      expect(button.props.accessibilityRole).toBe('button');
+
+      fireEvent.press(button);
+
+      expect(mockRetrySubscription).toHaveBeenCalledTimes(1);
+      expect(mockSubscribeToSharedSession).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId('map-realtime-error')).toBeNull();
+      expect(screen.queryByTestId('map-btn-retry-subscription')).toBeNull();
+    });
+
+    it('shows a single button when both fail, and "Retry" retries both', () => {
+      useRealtimeStore.setState({
+        sessionId: 'session-001',
+        trackingErrorCode: 'permission_denied',
+      });
+      mockIsSubscriptionFailed = true;
+      mockIsSubscriptionErrorShown = true;
+      mockRetrySubscription.mockImplementationOnce(() => {
+        mockIsSubscriptionFailed = false;
+        mockIsSubscriptionErrorShown = false;
+        useRealtimeStore.getState().setTrackingError(null);
+      });
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+      failSync();
+
+      expect(screen.getAllByTestId('map-btn-retry-subscription')).toHaveLength(1);
+      expect(screen.getByTestId('map-sync-error')).toBeTruthy();
+      expect(screen.getByTestId('map-realtime-error')).toBeTruthy();
+
+      fireEvent.press(screen.getByTestId('map-btn-retry-subscription'));
+
+      expect(mockSubscribeToSharedSession).toHaveBeenCalledTimes(2);
+      expect(mockRetrySubscription).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId('map-sync-error')).toBeNull();
+      expect(screen.queryByTestId('map-realtime-error')).toBeNull();
+      expect(screen.queryByTestId('map-btn-retry-subscription')).toBeNull();
+    });
+
+    it('hides the button when the failed subscription is hidden behind a GPS error', () => {
+      useRealtimeStore.setState({
+        sessionId: 'session-001',
+        trackingErrorCode: 'unavailable',
+      });
+      mockIsSubscriptionFailed = true;
+      mockIsSubscriptionErrorShown = false;
+
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      // The GPS cause is on screen, and "Retry" would not answer it.
+      expect(screen.getByTestId('map-realtime-error')).toBeTruthy();
+      expect(screen.queryByTestId('map-sync-error')).toBeNull();
+      expect(screen.queryByTestId('map-btn-retry-subscription')).toBeNull();
+    });
+
+    it('shows the button for the sync failure only when the other failure is hidden behind a GPS error', () => {
+      useRealtimeStore.setState({
+        sessionId: 'session-001',
+        trackingErrorCode: 'unavailable',
+      });
+      mockIsSubscriptionFailed = true;
+      mockIsSubscriptionErrorShown = false;
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+      failSync();
+
+      expect(screen.getByTestId('map-sync-error')).toBeTruthy();
+      expect(screen.getAllByTestId('map-btn-retry-subscription')).toHaveLength(1);
+
+      fireEvent.press(screen.getByTestId('map-btn-retry-subscription'));
+
+      expect(mockSubscribeToSharedSession).toHaveBeenCalledTimes(2);
+      expect(mockRetrySubscription).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('map-sync-error')).toBeNull();
+      // The GPS cause stays on screen, without a button.
+      expect(screen.getByTestId('map-realtime-error')).toBeTruthy();
+      expect(screen.queryByTestId('map-btn-retry-subscription')).toBeNull();
+    });
+
+    it('hides the sync message once shared mode is left', () => {
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+      failSync();
+
+      act(() => {
+        useSharedSessionStore.setState({ isShared: false, sessionId: null });
+      });
+
+      expect(screen.queryByTestId('map-sync-error')).toBeNull();
+      expect(screen.queryByTestId('map-btn-retry-subscription')).toBeNull();
     });
   });
 });

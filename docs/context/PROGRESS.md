@@ -1,7 +1,51 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-11-30 (Firebase Anonymous Auth : identité anonyme paresseuse, champ `uid` et `meta.ownerUid`, règles RTDB durcies, ADR-017).
+> Dernière mise à jour : 2026-12-03 (finitions Anonymous Auth : `onError` sur les deux ports d'abonnement, « Réessayer » sur la Carte, `EndSessionErrorCode`, forme de `meta/midpoint`).
+
+## Finitions Anonymous Auth (2026-12-03, branche `fix/finitions-anonymous-auth`)
+
+Trois items P3 nés de `fix/anonymous-auth`. Option 1 et sept choix de conception validés par
+Cédric le 2026-12-03 (« on suit tes recos »). Pas d'ADR : finition dans le cadre d'ADR-017.
+
+- **Ports d'abonnement** : `onError?` optionnel sur `ISessionShareService.subscribeToSharedSession`
+  (`SharedSessionErrorHandler`) et `IRealtimeService.subscribeToSession` (`RealtimeErrorHandler`),
+  relayé tel quel par `TrackParticipantsUseCase.subscribe`. Les deux adapters l'appellent une
+  seule fois, avec l'erreur typée, quand la connexion anonyme échoue (`auth_unavailable`), quand
+  le serveur coupe l'écoute (`cancelCallback`) ou quand `onValue` lève à l'attache ; jamais après
+  `unsubscribe`. Le crash reporter reçoit chaque échec une fois, comme avant. Pas de nouvel essai
+  automatique.
+- **Session partagée** : `useSharedSessionSync` renvoie `{ subscriptionErrorCode, retry }`. Code en
+  état local du hook (pas dans le store), effacé au nettoyage de l'effet, donc avant chaque nouvel
+  abonnement ; `retry()` incrémente un compteur, dépendance de l'effet. Un abonnement impossible à
+  poser (levée synchrone, `not_configured`) est traité pareil. La session reste affichée : ni
+  purge, ni `clearShared`.
+- **Suivi** : `useRealtimeTracking` renvoie `isSubscriptionFailed`, `isSubscriptionErrorShown` (l'échec d'abonnement est la cause affichée) et `retrySubscription`. L'échec
+  passe par `trackingErrorCode` ; une erreur GPS ou de publication garde la priorité (règle GPS >
+  réseau inchangée), et l'échec d'abonnement réapparaît quand elle s'efface. La reprise ne
+  remplace que l'abonnement, sans rappeler `start()` : veille GPS, publication et consentement
+  intacts.
+- **Carte** : message `map-sync-error` (« La session n'est plus synchronisée. {{reason}} », clé
+  `share:sync.error`, FR + EN, `reason` tiré de `share:errors.<code>`, annoncé sur iOS). Un seul
+  bouton « Réessayer » (`map-btn-retry-subscription`, `common:errors.boundary.retry`) relance
+  l'abonnement en échec, ou les deux ; il n'apparaît que si cet échec est la cause affichée (pas sous un message GPS prioritaire).
+- **Décisions de Cédric (2026-12-03)** : pas d'`accessibilityHint` sur ce bouton (une seule clé
+  nouvelle, le message au-dessus donne le contexte) ; le `status` du suivi reste `connecting`
+  quand l'abonnement échoue, seul `trackingErrorCode` le signale.
+- **Fin de session** : `EndSessionErrorCode` et `toEndSessionErrorCode` dans
+  `ISessionShareService.ts` ; tout code hors de `not_configured`, `network`, `permission_denied`,
+  `auth_unavailable` et `unknown` devient `unknown` avant `setEndError`. `endErrorCode` est typé
+  `EndSessionErrorCode | null` dans `useSharedSessionStore` et `useSessionShare` ;
+  `locales.errorCodes.test.ts` vérifie `share.end.errors` sur `Record<EndSessionErrorCode, true>`.
+- **Règles** : `meta/midpoint` exige `hasChildren(['latitude', 'longitude'])` ; le contenu écrit par
+  `updateMidpoint` reste accepté (`databaseRules.test.ts`).
+- Tests : 1804 → 1913, 98 suites (adapters RTDB, `TrackParticipantsUseCase`,
+  `ISessionShareService`, `useSharedSessionSync`, `useRealtimeTracking`, `useSessionShare`,
+  `MapScreen`, `locales.errorCodes.test.ts`, `databaseRules.test.ts`).
+- TODO : les trois items P3 cochés.
+- Reste à Cédric (RUNBOOK, « Anonymous Auth ») : un seul `firebase deploy --only database` pour
+  ADR-017 et la forme de `midpoint`, après le fournisseur Anonyme, le build natif et le vidage de
+  `sessions` ; puis vérifs sur deux appareils.
 
 ## Firebase Anonymous Auth (2026-11-30, branche `fix/anonymous-auth`)
 
@@ -850,13 +894,13 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 
 ---
 
-## Métriques actuelles (mesurées le 2026-11-30 pour les tests, le 2026-09-26 pour le reste)
+## Métriques actuelles (mesurées le 2026-12-03 pour les tests, le 2026-09-26 pour le reste)
 
 | Métrique                           | Valeur                                                                 |
 | ---------------------------------- | ---------------------------------------------------------------------- |
 | Fichiers code (`src/`, hors tests) | 124                                                                    |
 | Suites de tests                    | 98                                                                     |
-| Tests (cas) — `npm run check`      | 1804                                                                   |
+| Tests (cas) — `npm run check`      | 1913                                                                   |
 | Entités core                       | 9                                                                      |
 | Ports                              | 10 (+`IAnonymousAuthService`, 2026-11-30)                              |
 | Use cases                          | 9                                                                      |

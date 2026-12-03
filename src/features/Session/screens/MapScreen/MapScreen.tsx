@@ -8,6 +8,9 @@
  *              [ADDED] The owner of a shared session can end it ("End session", confirmed by a
  *              native alert); a failure is shown under the summary and the session is kept, so
  *              the owner can try again.
+ *              [ADDED] A failed subscription (shared session, others' positions) is shown under
+ *              the summary with a "Retry" button that subscribes again; the shared session stays
+ *              shown in its last state.
  *
  * @module features/Session/screens/MapScreen/MapScreen
  */
@@ -65,7 +68,7 @@ const MapScreen: React.FC = () => {
 
   // ─── F4 — Real time (hooks called unconditionally) ──────
   const currentUser = useAuthUser();
-  const { start, stop } = useRealtimeTracking();
+  const { start, stop, isSubscriptionErrorShown, retrySubscription } = useRealtimeTracking();
   // [ADDED] F5 — collaborative sharing (deep link + native share sheet)
   // [MODIFIED] "Fin de session côté propriétaire": endSession / isEnding / endErrorCode added.
   const {
@@ -90,7 +93,11 @@ const MapScreen: React.FC = () => {
     stop();
     Alert.alert(t('share:ended.title'), t('share:ended.message'));
   }, [stop, t]);
-  useSharedSessionSync({ onEndedRemotely: handleSessionEndedRemotely });
+  // [MODIFIED] "Abonnement dont la connexion anonyme échoue": a failed subscription is returned
+  // with a retry; the shared session stays shown in its last state.
+  const { subscriptionErrorCode: syncErrorCode, retry: retrySync } = useSharedSessionSync({
+    onEndedRemotely: handleSessionEndedRemotely,
+  });
 
   const handleShareSession = useCallback(() => {
     // [MAJEUR 3 — ERR-003] The failure can NO LONGER be swallowed: wait for the result (link or
@@ -186,6 +193,43 @@ const MapScreen: React.FC = () => {
       AccessibilityInfo.announceForAccessibility(realtimeErrorMessage);
     }
   }, [realtimeErrorMessage]);
+
+  // [ADDED] "Abonnement dont la connexion anonyme échoue": the shared session is no longer synced.
+  // The cause reuses the share.errors.* messages; an unknown code falls back to `unknown`.
+  const syncErrorMessage =
+    syncErrorCode === null
+      ? null
+      : t('share:sync.error', {
+          reason: t(`share:errors.${syncErrorCode}`, {
+            defaultValue: t('share:errors.unknown'),
+          }),
+        });
+
+  // [ADDED] Announced on iOS, like the other errors of this card (VoiceOver ignores the live
+  // region).
+  useEffect(() => {
+    if (syncErrorMessage !== null && Platform.OS === 'ios') {
+      AccessibilityInfo.announceForAccessibility(syncErrorMessage);
+    }
+  }, [syncErrorMessage]);
+
+  // [ADDED] One "Retry" button for both subscriptions (shared session, others' positions): a lost
+  // connection usually fails both, and two buttons with the same label could not be told apart by
+  // a screen reader. It subscribes again to whichever has failed; nothing is retried on its own.
+  // [FIXED] The button only answers a message on screen: the sync error (`map-sync-error`), or the
+  // tracking error when the failed subscription is the cause it shows. A GPS or publish failure
+  // shown in its place hides the subscription failure, and the button with it; once that failure
+  // clears, the subscription failure is shown again and so is the button. A press retries only
+  // the subscriptions whose failure is visible.
+  const canRetrySubscriptions = syncErrorCode !== null || isSubscriptionErrorShown;
+  const handleRetrySubscriptions = useCallback(() => {
+    if (syncErrorCode !== null) {
+      retrySync();
+    }
+    if (isSubscriptionErrorShown) {
+      retrySubscription();
+    }
+  }, [syncErrorCode, isSubscriptionErrorShown, retrySync, retrySubscription]);
 
   // [ADDED] F4 — GDPR consent modal (location sharing)
   const [isConsentVisible, setIsConsentVisible] = useState(false);
@@ -353,8 +397,40 @@ const MapScreen: React.FC = () => {
             </Text>
           )}
 
+          {/* [ADDED] Shared session no longer synced (ERR-003): kept shown in its last state */}
+          {syncErrorMessage !== null && (
+            <Text
+              variant="small"
+              color="error"
+              accessibilityRole="alert"
+              accessibilityLiveRegion="polite"
+              testID="map-sync-error"
+            >
+              {syncErrorMessage}
+            </Text>
+          )}
+
           {/* [ADDED] Action buttons */}
           <View style={styles.actionsRow}>
+            {/* [ADDED] Retry the failed subscription(s), right after the messages it answers */}
+            {canRetrySubscriptions && (
+              <Pressable
+                onPress={handleRetrySubscriptions}
+                style={({ pressed }) => [
+                  styles.actionButton,
+                  styles.secondaryButton,
+                  pressed ? styles.secondaryButtonPressed : undefined,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={t('common:errors.boundary.retry')}
+                testID="map-btn-retry-subscription"
+              >
+                <Text variant="small" weight="semibold" color="brand">
+                  {t('common:errors.boundary.retry')}
+                </Text>
+              </Pressable>
+            )}
+
             {/* List view — required for a11y (A11Y-006) */}
             <Pressable
               onPress={openList}

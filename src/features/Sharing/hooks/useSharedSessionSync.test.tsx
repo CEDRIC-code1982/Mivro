@@ -27,7 +27,11 @@ import {
 } from '@entities/SharedSession';
 import { useCreateSessionFlow } from '@features/Session/hooks/useCreateSessionFlow';
 import { useSharedSessionSync } from '@features/Sharing/hooks/useSharedSessionSync';
-import type { SharedSessionUpdateHandler } from '@services/domain/sharing/ISessionShareService';
+import {
+  SessionShareError,
+  type SharedSessionErrorHandler,
+  type SharedSessionUpdateHandler,
+} from '@services/domain/sharing/ISessionShareService';
 import { useSessionStore } from '@state/useSessionStore';
 import { useSharedSessionStore } from '@state/useSharedSessionStore';
 
@@ -94,6 +98,7 @@ const resetSharedStore = () => {
 describe('useSharedSessionSync', () => {
   let unsubscribe: jest.Mock;
   let capturedHandler: SharedSessionUpdateHandler | undefined;
+  let capturedErrorHandler: SharedSessionErrorHandler | undefined;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -103,10 +108,18 @@ describe('useSharedSessionSync', () => {
 
     unsubscribe = jest.fn();
     capturedHandler = undefined;
-    mockSubscribe.mockImplementation((_sessionId: string, handler: SharedSessionUpdateHandler) => {
-      capturedHandler = handler;
-      return unsubscribe;
-    });
+    capturedErrorHandler = undefined;
+    mockSubscribe.mockImplementation(
+      (
+        _sessionId: string,
+        handler: SharedSessionUpdateHandler,
+        errorHandler?: SharedSessionErrorHandler,
+      ) => {
+        capturedHandler = handler;
+        capturedErrorHandler = errorHandler;
+        return unsubscribe;
+      },
+    );
   });
 
   afterEach(() => {
@@ -138,7 +151,11 @@ describe('useSharedSessionSync', () => {
       renderHook(() => useSharedSessionSync());
 
       expect(mockSubscribe).toHaveBeenCalledTimes(1);
-      expect(mockSubscribe).toHaveBeenCalledWith(SESSION_ID, expect.any(Function));
+      expect(mockSubscribe).toHaveBeenCalledWith(
+        SESSION_ID,
+        expect.any(Function),
+        expect.any(Function),
+      );
     });
   });
 
@@ -570,7 +587,11 @@ describe('useSharedSessionSync', () => {
       // The old subscription is closed, then a new one is opened on the new id.
       expect(unsubscribe).toHaveBeenCalledTimes(1);
       expect(mockSubscribe).toHaveBeenCalledTimes(2);
-      expect(mockSubscribe).toHaveBeenLastCalledWith('session-002', expect.any(Function));
+      expect(mockSubscribe).toHaveBeenLastCalledWith(
+        'session-002',
+        expect.any(Function),
+        expect.any(Function),
+      );
     });
 
     it('unsubscribes (without re-subscribing) when leaving shared mode', () => {
@@ -587,6 +608,272 @@ describe('useSharedSessionSync', () => {
       expect(unsubscribe).toHaveBeenCalledTimes(1);
       // No new subscription: shared mode has been left.
       expect(mockSubscribe).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // ─── Subscription failure + retry ─────────────────────────
+  // [ADDED] "Abonnement dont la connexion anonyme échoue"
+  describe('subscription failure', () => {
+    const permissionDenied = (): SessionShareError =>
+      new SessionShareError('Listener cancelled', 'permission_denied');
+
+    beforeEach(() => {
+      jest.spyOn(console, 'error').mockImplementation();
+    });
+
+    it('starts without an error code', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+
+      const { result } = renderHook(() => useSharedSessionSync());
+
+      expect(result.current.subscriptionErrorCode).toBeNull();
+    });
+
+    it('exposes the code passed to onError', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+      const { result } = renderHook(() => useSharedSessionSync());
+
+      act(() => {
+        capturedErrorHandler?.(permissionDenied());
+      });
+
+      expect(result.current.subscriptionErrorCode).toBe('permission_denied');
+    });
+
+    it('exposes auth_unavailable for a failed anonymous sign-in', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+      const { result } = renderHook(() => useSharedSessionSync());
+
+      act(() => {
+        capturedErrorHandler?.(new SessionShareError('Sign-in failed', 'auth_unavailable'));
+      });
+
+      expect(result.current.subscriptionErrorCode).toBe('auth_unavailable');
+    });
+
+    it('maps an error that is not a SessionShareError to unknown', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+      mockSubscribe.mockImplementation(
+        (
+          _sessionId: string,
+          _handler: SharedSessionUpdateHandler,
+          errorHandler?: (error: unknown) => void,
+        ) => {
+          // The port types the error, but the hook must not trust it blindly.
+          errorHandler?.(new Error('boom'));
+          return unsubscribe;
+        },
+      );
+
+      const { result } = renderHook(() => useSharedSessionSync());
+
+      expect(result.current.subscriptionErrorCode).toBe('unknown');
+    });
+
+    it('keeps the shared session shown: no purge, no reset, no clearShared', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+      const clearSpy = jest.spyOn(useSharedSessionStore.getState(), 'clearShared');
+      const resetSpy = jest.spyOn(useSessionStore.getState(), 'resetSession');
+      const onEndedRemotely = jest.fn();
+      renderHook(() => useSharedSessionSync({ onEndedRemotely }));
+
+      act(() => {
+        capturedHandler?.(makeShared());
+      });
+      const sessionBefore = useSessionStore.getState().session;
+      act(() => {
+        capturedErrorHandler?.(permissionDenied());
+      });
+
+      expect(clearSpy).not.toHaveBeenCalled();
+      expect(resetSpy).not.toHaveBeenCalled();
+      expect(onEndedRemotely).not.toHaveBeenCalled();
+      expect(unsubscribe).not.toHaveBeenCalled();
+      const shared = useSharedSessionStore.getState();
+      expect(shared.isShared).toBe(true);
+      expect(shared.sessionId).toBe(SESSION_ID);
+      expect(shared.members.map((m) => m.memberId)).toEqual(['a', 'b']);
+      expect(useSessionStore.getState().session).toBe(sessionBefore);
+      expect(sessionBefore).not.toBeNull();
+    });
+
+    it('turns an immediate throw (not_configured) into a code, without throwing', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+      mockSubscribe.mockImplementation(() => {
+        throw new SessionShareError('Firebase not configured', 'not_configured');
+      });
+
+      const { result } = renderHook(() => useSharedSessionSync());
+
+      expect(result.current.subscriptionErrorCode).toBe('not_configured');
+    });
+
+    it('maps an immediate throw that is not a SessionShareError to unknown', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+      mockSubscribe.mockImplementation(() => {
+        throw new Error('boom');
+      });
+
+      const { result } = renderHook(() => useSharedSessionSync());
+
+      expect(result.current.subscriptionErrorCode).toBe('unknown');
+    });
+
+    it('retry() unsubscribes, subscribes again and clears the code', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+      const { result } = renderHook(() => useSharedSessionSync());
+      act(() => {
+        capturedErrorHandler?.(permissionDenied());
+      });
+      expect(result.current.subscriptionErrorCode).toBe('permission_denied');
+
+      act(() => {
+        result.current.retry();
+      });
+
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      expect(mockSubscribe).toHaveBeenCalledTimes(2);
+      expect(mockSubscribe).toHaveBeenLastCalledWith(
+        SESSION_ID,
+        expect.any(Function),
+        expect.any(Function),
+      );
+      const unsubscribeOrder = unsubscribe.mock.invocationCallOrder[0] ?? Infinity;
+      const resubscribeOrder = mockSubscribe.mock.invocationCallOrder[1] ?? -Infinity;
+      expect(unsubscribeOrder).toBeLessThan(resubscribeOrder);
+      expect(result.current.subscriptionErrorCode).toBeNull();
+    });
+
+    it('retry() after an immediate throw subscribes again and clears the code once it works', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+      mockSubscribe.mockImplementationOnce(() => {
+        throw new SessionShareError('Firebase not configured', 'not_configured');
+      });
+      const { result } = renderHook(() => useSharedSessionSync());
+      expect(result.current.subscriptionErrorCode).toBe('not_configured');
+
+      act(() => {
+        result.current.retry();
+      });
+
+      expect(mockSubscribe).toHaveBeenCalledTimes(2);
+      expect(result.current.subscriptionErrorCode).toBeNull();
+      // The retried subscription works: remote updates flow again.
+      act(() => {
+        capturedHandler?.(makeShared());
+      });
+      expect(useSharedSessionStore.getState().status).toBe('synced');
+    });
+
+    it('a failure of the new subscription after retry() shows again', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+      const { result } = renderHook(() => useSharedSessionSync());
+      const firstErrorHandler = capturedErrorHandler;
+      act(() => {
+        firstErrorHandler?.(permissionDenied());
+      });
+      act(() => {
+        result.current.retry();
+      });
+
+      act(() => {
+        capturedErrorHandler?.(new SessionShareError('Offline', 'network'));
+      });
+
+      expect(capturedErrorHandler).not.toBe(firstErrorHandler);
+      expect(result.current.subscriptionErrorCode).toBe('network');
+    });
+
+    it('ignores a failure reported by an older subscription', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+      const { result } = renderHook(() => useSharedSessionSync());
+      const staleErrorHandler = capturedErrorHandler;
+      act(() => {
+        result.current.retry();
+      });
+
+      act(() => {
+        staleErrorHandler?.(permissionDenied());
+      });
+
+      expect(result.current.subscriptionErrorCode).toBeNull();
+    });
+
+    it('retry() is a no-op while the session is not shared', () => {
+      const { result } = renderHook(() => useSharedSessionSync());
+
+      act(() => {
+        result.current.retry();
+      });
+
+      expect(mockSubscribe).not.toHaveBeenCalled();
+      expect(result.current.subscriptionErrorCode).toBeNull();
+    });
+
+    it('clears the code when leaving shared mode', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+      const { result } = renderHook(() => useSharedSessionSync());
+      act(() => {
+        capturedErrorHandler?.(permissionDenied());
+      });
+
+      act(() => {
+        useSharedSessionStore.setState({ isShared: false });
+      });
+
+      expect(result.current.subscriptionErrorCode).toBeNull();
+    });
+
+    it('clears the code when the session id changes', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+      const { result } = renderHook(() => useSharedSessionSync());
+      act(() => {
+        capturedErrorHandler?.(permissionDenied());
+      });
+
+      act(() => {
+        useSharedSessionStore.setState({ sessionId: 'session-002' });
+      });
+
+      expect(result.current.subscriptionErrorCode).toBeNull();
+      expect(mockSubscribe).toHaveBeenLastCalledWith(
+        'session-002',
+        expect.any(Function),
+        expect.any(Function),
+      );
+    });
+
+    it('clears the code when shared again under the same id', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+      const { result } = renderHook(() => useSharedSessionSync());
+      act(() => {
+        capturedErrorHandler?.(permissionDenied());
+      });
+
+      act(() => {
+        useSharedSessionStore.setState({ isShared: false });
+      });
+      act(() => {
+        useSharedSessionStore.setState({ isShared: true });
+      });
+
+      expect(mockSubscribe).toHaveBeenCalledTimes(2);
+      expect(mockSubscribe).toHaveBeenLastCalledWith(
+        SESSION_ID,
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(result.current.subscriptionErrorCode).toBeNull();
+    });
+
+    it('keeps the same retry function across renders', () => {
+      useSharedSessionStore.setState({ isShared: true, sessionId: SESSION_ID });
+      const { result, rerender } = renderHook(() => useSharedSessionSync());
+      const firstRetry = result.current.retry;
+
+      rerender(undefined);
+
+      expect(result.current.retry).toBe(firstRetry);
     });
   });
 });

@@ -1,14 +1,16 @@
 /**
  * @file ISessionShareService.test.ts
- * @description Tests unitaires de l'erreur typée SessionShareError (F5).
- *              Unit tests for the typed SessionShareError (F5).
+ * @description Unit tests for the typed SessionShareError (F5) and for the narrowing of the end of
+ *              session error codes (`toEndSessionErrorCode`).
  *
  * @module services/domain/sharing/ISessionShareService.test
  */
 
-// [ADDED] F5 — Tests unitaires SessionShareError
+// [ADDED] F5 — SessionShareError unit tests
 import {
   SessionShareError,
+  toEndSessionErrorCode,
+  type EndSessionErrorCode,
   type SessionShareErrorCode,
 } from '@services/domain/sharing/ISessionShareService';
 
@@ -45,10 +47,40 @@ describe('SessionShareError', () => {
       'network',
       'permission_denied',
       'invalid_data',
+      'auth_unavailable',
       'unknown',
     ];
     for (const code of codes) {
       expect(new SessionShareError('m', code).code).toBe(code);
     }
   });
+});
+
+// [ADDED] "Finitions Anonymous Auth" — end of session codes narrowed before the store
+describe('toEndSessionErrorCode', () => {
+  const endCodes: EndSessionErrorCode[] = [
+    'not_configured',
+    'network',
+    'permission_denied',
+    'auth_unavailable',
+    'unknown',
+  ];
+
+  it.each(endCodes)('passes %s through unchanged', (code) => {
+    expect(toEndSessionErrorCode(code)).toBe(code);
+  });
+
+  it.each(['not_found', 'invalid_data', 'expired', 'closed'])(
+    'falls back to unknown for the sharing code %s',
+    (code) => {
+      expect(toEndSessionErrorCode(code)).toBe('unknown');
+    },
+  );
+
+  it.each(['', 'quota_exceeded', 'NETWORK', 'network '])(
+    'falls back to unknown for the arbitrary string "%s"',
+    (code) => {
+      expect(toEndSessionErrorCode(code)).toBe('unknown');
+    },
+  );
 });

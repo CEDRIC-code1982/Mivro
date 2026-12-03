@@ -14,7 +14,8 @@
  *                let a signed-in client read or write, and tie each participant node to its
  *                `uid`
  *              - subscribe: reads the participants node, **validates each entry via Zod**
- *                (TS-004), skips invalid entries
+ *                (TS-004), skips invalid entries; [ADDED] a subscription that fails afterwards
+ *                calls its `onError` once
  *              - publish: writes the position + isOnline=true + serverTimestamp + [ADDED] `uid`,
  *                arms onDisconnect → isOnline=false (network loss)
  *              - leave: removes the participant's node (GDPR)
@@ -57,6 +58,7 @@ import { RealtimeError } from '@services/domain/realtime/IRealtimeService';
 import type {
   IRealtimeService,
   RealtimeErrorCode,
+  RealtimeErrorHandler,
   RealtimeUpdateHandler,
   Unsubscribe,
 } from '@services/domain/realtime/IRealtimeService';
@@ -90,14 +92,22 @@ export class FirebaseRealtimeService implements IRealtimeService {
    * configuration still throws here), but the listener is only attached once the anonymous
    * identity is available. Unsubscribing before that cancels the pending attachment; a sign-in
    * failure goes through the same path as a subscription refused by Firebase (mapped to
-   * `auth_unavailable`, logged, reported), the next publish surfaces it to the UI.
+   * `auth_unavailable`, logged, reported).
+   * [MODIFIED] Such a failure (sign-in refused, listener cancelled by the server, listener that
+   * could not be attached) is also passed to `onError`: once per subscription, and never after
+   * unsubscribing. No new attempt is made here.
    *
    * @param sessionId - Session identifier
    * @param onUpdate - Handler on each change
+   * @param onError - [ADDED] Optional handler called once if the subscription fails afterwards
    * @returns Unsubscribe function
    * @throws {RealtimeError} If the subscription cannot be established
    */
-  subscribeToSession(sessionId: string, onUpdate: RealtimeUpdateHandler): Unsubscribe {
+  subscribeToSession(
+    sessionId: string,
+    onUpdate: RealtimeUpdateHandler,
+    onError?: RealtimeErrorHandler,
+  ): Unsubscribe {
     let participantsRef: ReturnType<typeof ref>;
     try {
       participantsRef = ref(this.db(), this.participantsPath(sessionId));
@@ -106,7 +116,22 @@ export class FirebaseRealtimeService implements IRealtimeService {
     }
 
     let cancelled = false;
+    let failed = false;
     let detach: (() => void) | null = null;
+
+    // [ADDED] "Abonnement dont la connexion anonyme échoue": the failure used to be reported only,
+    // and the screen kept waiting for positions that would never come. It is now passed to
+    // `onError` too, once per subscription (a listener cancelled by the server is dead, nothing
+    // follows), and dropped once the caller has unsubscribed. Still reported once, as before.
+    const fail = (error: unknown): void => {
+      if (cancelled || failed) {
+        return;
+      }
+      failed = true;
+      const mapped = this.mapError(error, 'subscribeToSession');
+      this.report(mapped);
+      onError?.(mapped);
+    };
 
     const attach = (): void => {
       if (cancelled) {
@@ -122,7 +147,7 @@ export class FirebaseRealtimeService implements IRealtimeService {
           },
           (error) => {
             // cancelCallback: subscription refused/cut by Firebase
-            this.report(this.mapError(error, 'subscribeToSession'));
+            fail(error);
           },
         );
         console.log(
@@ -130,16 +155,11 @@ export class FirebaseRealtimeService implements IRealtimeService {
             'Subscribed to session participants',
         );
       } catch (error: unknown) {
-        this.report(this.mapError(error, 'subscribeToSession'));
+        fail(error);
       }
     };
 
-    this.authService.ensureSignedIn().then(attach, (error: unknown) => {
-      if (cancelled) {
-        return;
-      }
-      this.report(this.mapError(error, 'subscribeToSession'));
-    });
+    this.authService.ensureSignedIn().then(attach, fail);
 
     return () => {
       cancelled = true;

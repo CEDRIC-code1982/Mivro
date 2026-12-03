@@ -13,7 +13,8 @@
  *
  *              State-only store: the orchestration (create/join/subscribe through
  *              the use cases + DI container) lives in hooks/screens. It imports
- *              neither firebase nor the port.
+ *              neither firebase nor the port, only the `EndSessionErrorCode` type
+ *              declared next to it.
  *
  *              ⚠️ Zustand v5: do NOT expose a selector returning a new reference
  *              (Object.values, .map…). Select stable references (`members` is an
@@ -26,6 +27,7 @@
 // [ADDED] F5 — Shared session Zustand store (NOT persisted, GDPR)
 import { create } from 'zustand';
 import type { SharedSessionMember, SharedSessionMeta } from '@entities/SharedSession';
+import type { EndSessionErrorCode } from '@services/domain/sharing/ISessionShareService';
 
 /**
  * Shared session status.
@@ -82,7 +84,7 @@ interface SharedSessionState {
    * `syncFromRemote`/`setStatus`: after a refused deletion, the restored data reaches the store
    * through `syncFromRemote`, and the error must stay displayed so the owner can try again.
    */
-  endErrorCode: string | null;
+  endErrorCode: EndSessionErrorCode | null;
 }
 
 /**
@@ -126,7 +128,7 @@ interface SharedSessionActions {
    *
    * @param code - i18n error code (share.end.errors.*), or null to clear it
    */
-  setEndError: (code: string | null) => void;
+  setEndError: (code: EndSessionErrorCode | null) => void;
   /**
    * Leaves shared mode and purges state (GDPR). Also clears `isEnding` and `endErrorCode`.
    */

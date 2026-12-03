@@ -18,6 +18,11 @@
  *              stopTracking. A local copy of a shared session that has ended
  *              is never tracked: it would recreate the deleted session node.
  *
+ *              [ADDED] A subscription that fails (anonymous sign-in refused,
+ *              listener cancelled by the server) is shown through
+ *              `trackingErrorCode`, after any GPS or publish failure, and
+ *              `retrySubscription` subscribes again (no automatic new attempt).
+ *
  *              Presentation goes through the port via the DI container: it
  *              NEVER imports firebase (dependency rule).
  *
@@ -25,7 +30,7 @@
  */
 
 // [ADDED] F4 — useRealtimeTracking orchestration hook
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppStateStatus } from 'react-native';
 import { AppState } from 'react-native';
 import type { ClearWatch, PositionSample } from '@services/domain/geolocation/IGeolocationService';
@@ -102,6 +107,23 @@ export interface UseRealtimeTrackingResult {
    * Stops tracking: leaveSession (node removal — GDPR) + store purge.
    */
   stop: () => void;
+  /**
+   * [ADDED] true once the subscription to the others' positions has failed (anonymous sign-in
+   * refused, listener cancelled by the server), until `retrySubscription`, a new `start` or
+   * `stop`. Its code is shown through `useRealtimeStore.trackingErrorCode`.
+   */
+  isSubscriptionFailed: boolean;
+  /**
+   * [ADDED] true when the subscription failure is the cause `trackingErrorCode` shows: the
+   * subscription has failed and no GPS or publish failure (which comes first) is shown instead.
+   * Drives the screen's "Retry" button, so that it only answers the message on screen.
+   */
+  isSubscriptionErrorShown: boolean;
+  /**
+   * [ADDED] Subscribes again to the others' positions of the tracked session, after a failure.
+   * Leaves the GPS watch, the publishing and the consent untouched. No-op when nothing is tracked.
+   */
+  retrySubscription: () => void;
 }
 
 /**
@@ -146,9 +168,36 @@ export const useRealtimeTracking = (): UseRealtimeTrackingResult => {
   // Number of publishes launched when the most recent GPS failure was reported, or null when no
   // GPS failure is part of the current tracking error (none reported, or the error was cleared).
   const gpsErrorLaunchRef = useRef<number | null>(null);
+  // [ADDED] "Abonnement dont la connexion anonyme échoue": `trackingErrorCode` now carries two
+  // causes. The code of the current GPS or publish failure (my position) and the code of the
+  // failed subscription (the others' positions) are kept apart, and the store shows the first
+  // one, else the second: clearing a GPS or publish failure brings back a subscription failure
+  // that still applies, and a subscription failure never hides a GPS cause.
+  const ownErrorCodeRef = useRef<string | null>(null);
+  const subscriptionErrorCodeRef = useRef<string | null>(null);
+  // [ADDED] Bumped on every (re)subscription and on teardown: a failure reported by an older
+  // subscription is dropped (the adapter does not report after unsubscribing; safety net).
+  const subscriptionGenerationRef = useRef<number>(0);
+  // [ADDED] Drives the "Retry" button: refs do not re-render.
+  const [isSubscriptionFailed, setIsSubscriptionFailed] = useState(false);
+  // [ADDED] Mirrors `ownErrorCodeRef !== null` as state: a GPS or publish failure hides the
+  // subscription failure in `trackingErrorCode`, and the screen must re-render when it does.
+  const [hasOwnError, setHasOwnError] = useState(false);
 
   /**
-   * Clears the tracking error, together with the GPS failure it may stem from.
+   * [ADDED] Sets the code of the current GPS or publish failure (null when none applies), in the
+   * ref read synchronously and in the state that drives `isSubscriptionErrorShown`.
+   *
+   * @param code - Code of the GPS or publish failure, or null
+   */
+  const setOwnErrorCode = useCallback((code: string | null): void => {
+    ownErrorCodeRef.current = code;
+    setHasOwnError(code !== null);
+  }, []);
+
+  /**
+   * Clears the tracking error, together with the GPS failure it may stem from. [MODIFIED] A
+   * failed subscription that still applies is shown again instead of nothing.
    *
    * Resetting `gpsErrorLaunchRef` here (and in `stopWatch`) is a defensive measure, not a fix
    * for a reachable case: today, every publish failure it could hold back is already dropped
@@ -158,8 +207,9 @@ export const useRealtimeTracking = (): UseRealtimeTrackingResult => {
    */
   const clearTrackingError = useCallback((): void => {
     gpsErrorLaunchRef.current = null;
-    setTrackingError(null);
-  }, [setTrackingError]);
+    setOwnErrorCode(null);
+    setTrackingError(subscriptionErrorCodeRef.current);
+  }, [setOwnErrorCode, setTrackingError]);
 
   /**
    * Sets a tracking error and records the launch it is tied to, so that only a publish launched
@@ -190,10 +240,70 @@ export const useRealtimeTracking = (): UseRealtimeTrackingResult => {
       } else if (gpsErrorLaunchRef.current !== null && causeLaunch <= gpsErrorLaunchRef.current) {
         return;
       }
-      setTrackingError(toErrorCode(error));
+      // [MODIFIED] Kept apart from a subscription failure, which it takes precedence over.
+      const code = toErrorCode(error);
+      setOwnErrorCode(code);
+      setTrackingError(code);
+    },
+    [setOwnErrorCode, setTrackingError],
+  );
+
+  /**
+   * [ADDED] Records the failure of the subscription to the others' positions and shows it through
+   * `trackingErrorCode`, unless a GPS or publish failure is already shown: that one keeps its
+   * place (GPS cause first), and the subscription failure shows once it is cleared.
+   *
+   * @param error - The subscription failure
+   * @param generation - Generation of the subscription that failed
+   */
+  const reportSubscriptionError = useCallback(
+    (error: unknown, generation: number): void => {
+      if (subscriptionGenerationRef.current !== generation) return;
+      const code = toErrorCode(error);
+      subscriptionErrorCodeRef.current = code;
+      setIsSubscriptionFailed(true);
+      setTrackingError(ownErrorCodeRef.current ?? code);
+      console.error(
+        `[ERROR][useRealtimeTracking][subscribe][?][${timestamp()}] ` +
+          `Subscription to participants failed | code: ${code}`,
+      );
     },
     [setTrackingError],
   );
+
+  /**
+   * [ADDED] Subscribes to the others' positions (always allowed, even in view-only mode —
+   * publishes nothing). Shared by `start` and `retrySubscription`.
+   *
+   * @param sessionId - Session identifier
+   * @throws {RealtimeError} If the subscription cannot be set up (synchronously)
+   */
+  const subscribeToOthers = useCallback(
+    (sessionId: string): void => {
+      subscriptionGenerationRef.current += 1;
+      const generation = subscriptionGenerationRef.current;
+      const { trackParticipantsUseCase } = getContainer();
+      unsubscribeRef.current = trackParticipantsUseCase.subscribe(
+        sessionId,
+        (participants) => {
+          setParticipants(participants);
+          setStatus('connected');
+        },
+        (error) => {
+          reportSubscriptionError(error, generation);
+        },
+      );
+    },
+    [reportSubscriptionError, setParticipants, setStatus],
+  );
+
+  /**
+   * [ADDED] Forgets the subscription failure (refs and "Retry" button). Does not touch the store.
+   */
+  const resetSubscriptionError = useCallback((): void => {
+    subscriptionErrorCodeRef.current = null;
+    setIsSubscriptionFailed(false);
+  }, []);
 
   /**
    * Publishes a sample if: consent OK + app foregrounded + throttle interval respected (5s moving
@@ -316,11 +426,16 @@ export const useRealtimeTracking = (): UseRealtimeTrackingResult => {
    */
   const teardown = useCallback((): void => {
     stopWatch();
+    subscriptionGenerationRef.current += 1;
     unsubscribeRef.current?.();
     unsubscribeRef.current = null;
     appStateSubRef.current?.remove();
     appStateSubRef.current = null;
-  }, [stopWatch]);
+    // [ADDED] The failures belong to the tracking being torn down; the callers reset the store
+    // (`startTracking` / `stopTracking`).
+    setOwnErrorCode(null);
+    resetSubscriptionError();
+  }, [stopWatch, setOwnErrorCode, resetSubscriptionError]);
 
   const stop = useCallback((): void => {
     const sessionId = sessionRef.current;
@@ -376,15 +491,10 @@ export const useRealtimeTracking = (): UseRealtimeTrackingResult => {
 
       startTracking(sessionId);
 
-      const { trackParticipantsUseCase } = getContainer();
-
       try {
         // 1. Subscription to the others' positions (always allowed, even in view-only mode —
-        //    publishes nothing).
-        unsubscribeRef.current = trackParticipantsUseCase.subscribe(sessionId, (participants) => {
-          setParticipants(participants);
-          setStatus('connected');
-        });
+        //    publishes nothing). [MODIFIED] A later failure is shown with a retry.
+        subscribeToOthers(sessionId);
 
         // 2. The local GPS watch is NOT started here: it is driven by an effect reacting to
         //    consent (startWatch/stopWatch), so that GPS is never used in view-only mode
@@ -411,8 +521,34 @@ export const useRealtimeTracking = (): UseRealtimeTrackingResult => {
         );
       }
     },
-    [teardown, stop, startTracking, setParticipants, setStatus],
+    [teardown, stop, startTracking, subscribeToOthers, setStatus],
   );
+
+  // [ADDED] "Abonnement dont la connexion anonyme échoue": no automatic new attempt; the screen's
+  // "Retry" subscribes again to the tracked session. Only the subscription is replaced: the GPS
+  // watch, the publishing state and the consent stay as they are (unlike a new `start`, which
+  // resets the store and so the consent).
+  const retrySubscription = useCallback((): void => {
+    const sessionId = sessionRef.current;
+    if (sessionId === null) return;
+
+    subscriptionGenerationRef.current += 1;
+    unsubscribeRef.current?.();
+    unsubscribeRef.current = null;
+    resetSubscriptionError();
+    // A GPS or publish failure still applies; the subscription failure no longer does.
+    setTrackingError(ownErrorCodeRef.current);
+
+    try {
+      subscribeToOthers(sessionId);
+      console.log(
+        `[INFO][useRealtimeTracking][retrySubscription][?][${timestamp()}] ` +
+          'Subscribed again to session participants',
+      );
+    } catch (error: unknown) {
+      reportSubscriptionError(error, subscriptionGenerationRef.current);
+    }
+  }, [resetSubscriptionError, setTrackingError, subscribeToOthers, reportSubscriptionError]);
 
   // [ADDED] The local GPS watch is driven by sharing consent.
   // The watch runs ONLY if tracking is active AND consent is granted: in view-only mode (consent
@@ -463,5 +599,11 @@ export const useRealtimeTracking = (): UseRealtimeTrackingResult => {
     };
   }, [teardown]);
 
-  return { start, stop };
+  return {
+    start,
+    stop,
+    isSubscriptionFailed,
+    isSubscriptionErrorShown: isSubscriptionFailed && !hasOwnError,
+    retrySubscription,
+  };
 };

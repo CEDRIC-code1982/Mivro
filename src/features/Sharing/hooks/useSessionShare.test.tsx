@@ -720,6 +720,19 @@ describe('useSessionShare', () => {
     it.each<[string, Error, string]>([
       ['a typed SessionShareError', new SessionShareError('net', 'network'), 'network'],
       ['any other error', new Error('boom'), 'unknown'],
+      // [ADDED] "Finitions Anonymous Auth": codes outside EndSessionErrorCode fall back to unknown.
+      [
+        'an auth_unavailable SessionShareError',
+        new SessionShareError('auth', 'auth_unavailable'),
+        'auth_unavailable',
+      ],
+      ['a not_found SessionShareError', new SessionShareError('gone', 'not_found'), 'unknown'],
+      [
+        'an invalid_data SessionShareError',
+        new SessionShareError('bad', 'invalid_data'),
+        'unknown',
+      ],
+      ['an expired SessionShareError', new SessionShareError('old', 'expired'), 'unknown'],
     ])('keeps both stores and exposes the code on %s', async (_label, error, expectedCode) => {
       mockSessionShareService.deleteSharedSession.mockRejectedValue(error);
       const { result } = renderHook(() => useSessionShare());
@@ -739,6 +752,7 @@ describe('useSessionShare', () => {
       expect(shared.isOwner).toBe(true);
       expect(shared.sessionId).toBe(SESSION_ID);
       expect(shared.status).toBe('synced');
+      expect(shared.endErrorCode).toBe(expectedCode);
       expect(useSessionStore.getState().session).toBe(ownedLocalSession);
     });
 

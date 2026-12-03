@@ -34,7 +34,11 @@ import type { Location } from '@entities/Location'; // [ADDED] start point chose
 import type { SharedSessionMember, SharedSessionOwnerType } from '@entities/SharedSession';
 import { buildShareLink } from '@entities/SharedSession';
 import type { User } from '@entities/User';
-import { SessionShareError } from '@services/domain/sharing/ISessionShareService';
+import {
+  SessionShareError,
+  toEndSessionErrorCode,
+  type EndSessionErrorCode,
+} from '@services/domain/sharing/ISessionShareService';
 import { getContainer } from '@services/serviceContainer';
 import { useAuthStore } from '@state/useAuthStore';
 import { useSessionStore } from '@state/useSessionStore';
@@ -155,7 +159,7 @@ export interface UseSessionShareResult {
    * null. Read from `useSharedSessionStore.endErrorCode`: cleared when the shared session is purged
    * (`clearShared`) or shared again (`setShared`).
    */
-  endErrorCode: string | null;
+  endErrorCode: EndSessionErrorCode | null;
 }
 
 /**
@@ -340,7 +344,9 @@ export const useSessionShare = (): UseSessionShareResult => {
       // Failure: only the flag is cleared; the shared store, the subscription and the local
       // session are left untouched so the owner can try again.
       setEnding(false);
-      const code = toErrorCode(error);
+      // [MODIFIED] Narrowed to the codes the end of a session can show (`share.end.errors.*`):
+      // any other code falls back to `unknown`.
+      const code = toEndSessionErrorCode(toErrorCode(error));
       setEndError(code);
       console.error(
         `[ERROR][useSessionShare][endSession][?][${timestamp()}] End failed | code: ${code}`,

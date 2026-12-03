@@ -38,6 +38,7 @@ import {
   type IAnonymousAuthService,
 } from '@services/domain/auth/IAnonymousAuthService';
 import type { ICrashReporter } from '@services/domain/crash/ICrashReporter';
+import { SessionShareError } from '@services/domain/sharing/ISessionShareService';
 import {
   DELETE_SESSION_TIMEOUT_MS,
   FirebaseSessionShareService,
@@ -646,6 +647,147 @@ describe('FirebaseSessionShareService', () => {
 
         expect(errorSpy).not.toHaveBeenCalled();
         expect(mockOnValue).not.toHaveBeenCalled();
+      });
+    });
+
+    // ─── onError (failure after the subscription was set up) ───
+    describe('onError', () => {
+      it('is called once with auth_unavailable when the sign-in fails', async () => {
+        authService.ensureSignedIn.mockRejectedValue(authFailure());
+        const onError = jest.fn();
+
+        service.subscribeToSharedSession(SESSION_ID, jest.fn(), onError);
+        await flushPromises();
+
+        expect(onError).toHaveBeenCalledTimes(1);
+        const [error] = onError.mock.calls[0] ?? [];
+        expect(error).toBeInstanceOf(SessionShareError);
+        expect(error).toEqual(expect.objectContaining({ code: 'auth_unavailable' }));
+        // The identity adapter has already reported the sign-in failure.
+        expect(crashReporter.captureException).not.toHaveBeenCalled();
+      });
+
+      it('is called once with the mapped error when the server cancels the listener', async () => {
+        mockOnValue.mockImplementation((_ref, _onNext, cancel) => {
+          cancel(new Error('permission denied'));
+          return jest.fn();
+        });
+        const onError = jest.fn();
+        const onUpdate = jest.fn();
+
+        service.subscribeToSharedSession(SESSION_ID, onUpdate, onError);
+        await flushPromises();
+
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'permission_denied' }),
+        );
+        expect(onUpdate).not.toHaveBeenCalled();
+        expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+      });
+
+      it('is called once when onValue throws while attaching', async () => {
+        mockOnValue.mockImplementation(() => {
+          throw new Error('network error');
+        });
+        const onError = jest.fn();
+
+        service.subscribeToSharedSession(SESSION_ID, jest.fn(), onError);
+        await flushPromises();
+
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'network' }));
+        expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+      });
+
+      it('is never called after unsubscribe, even when the sign-in fails late', async () => {
+        const signIn = deferred<string>();
+        authService.ensureSignedIn.mockReturnValue(signIn.promise);
+        const onError = jest.fn();
+
+        const unsubscribe = service.subscribeToSharedSession(SESSION_ID, jest.fn(), onError);
+        unsubscribe();
+        signIn.reject(authFailure());
+        await flushPromises();
+
+        expect(onError).not.toHaveBeenCalled();
+        expect(crashReporter.captureException).not.toHaveBeenCalled();
+      });
+
+      it('is never called when the server cancels the listener after unsubscribe', async () => {
+        let cancelListener: (error: Error) => void = () => undefined;
+        mockOnValue.mockImplementation((_ref, _onNext, cancel) => {
+          cancelListener = cancel;
+          return jest.fn();
+        });
+        const onError = jest.fn();
+
+        const unsubscribe = service.subscribeToSharedSession(SESSION_ID, jest.fn(), onError);
+        await flushPromises();
+        unsubscribe();
+        cancelListener(new Error('permission denied'));
+
+        expect(onError).not.toHaveBeenCalled();
+        expect(crashReporter.captureException).not.toHaveBeenCalled();
+      });
+
+      it('is called only once when the server cancels the listener twice', async () => {
+        mockOnValue.mockImplementation((_ref, _onNext, cancel) => {
+          cancel(new Error('permission denied'));
+          cancel(new Error('network error'));
+          return jest.fn();
+        });
+        const onError = jest.fn();
+
+        service.subscribeToSharedSession(SESSION_ID, jest.fn(), onError);
+        await flushPromises();
+
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'permission_denied' }),
+        );
+        expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+      });
+
+      it('is called only once when the listener is cancelled then onValue throws', async () => {
+        mockOnValue.mockImplementation((_ref, _onNext, cancel) => {
+          cancel(new Error('permission denied'));
+          throw new Error('network error');
+        });
+        const onError = jest.fn();
+
+        service.subscribeToSharedSession(SESSION_ID, jest.fn(), onError);
+        await flushPromises();
+
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+      });
+
+      it('still reports the failure when no onError is given', async () => {
+        mockOnValue.mockImplementation((_ref, _onNext, cancel) => {
+          cancel(new Error('permission denied'));
+          return jest.fn();
+        });
+
+        expect(() => service.subscribeToSharedSession(SESSION_ID, jest.fn())).not.toThrow();
+        await flushPromises();
+
+        expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+      });
+
+      it('is not called while the subscription works', async () => {
+        mockOnValue.mockImplementation((_ref, onNext) => {
+          onNext({ val: () => rawNode() });
+          return jest.fn();
+        });
+        const onError = jest.fn();
+        const onUpdate = jest.fn();
+
+        service.subscribeToSharedSession(SESSION_ID, onUpdate, onError);
+        await flushPromises();
+
+        expect(onUpdate).toHaveBeenCalledWith(validSession);
+        expect(onError).not.toHaveBeenCalled();
       });
     });
   });

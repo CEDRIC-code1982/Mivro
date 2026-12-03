@@ -18,7 +18,10 @@
 import fs from 'fs';
 import path from 'path';
 import type { RealtimeErrorCode } from '@services/domain/realtime/IRealtimeService';
-import type { SessionShareErrorCode } from '@services/domain/sharing/ISessionShareService';
+import type {
+  EndSessionErrorCode,
+  SessionShareErrorCode,
+} from '@services/domain/sharing/ISessionShareService';
 
 const LOCALES_DIR = path.join(__dirname, 'locales');
 const LANGUAGES = ['fr', 'en'] as const;
@@ -48,16 +51,16 @@ const REALTIME_ERROR_CODES = {
 } as const satisfies Record<RealtimeErrorCode, true>;
 
 /**
- * Codes the end of a shared session can display through `share:end.errors.<code>` (MapScreen).
- * Established from the code, not from the catalogue:
- * - `useSessionShare.endSession` stores `toErrorCode(error)` (the `SessionShareError` code, or
- *   `unknown` for any other error) and sets `unknown` itself on its defensive branch;
- * - the only port call is `deleteSharedSession`, whose Firebase adapter throws `network` (offline,
- *   timeout) or the result of `mapError`: `auth_unavailable`, `permission_denied`, `network`,
- *   `not_configured` or `unknown`.
- * The deletion never reads the session, so `not_found`, `expired`, `closed`, `full` and
- * `invalid_data` cannot reach this message. This list is NOT tied to the type by `tsc`: a new
- * code thrown by `deleteSharedSession` must be added here by hand.
+ * Every `EndSessionErrorCode`, shown through `share:end.errors.<code>` (MapScreen).
+ * [MODIFIED] Tied to the type by `tsc`, like the lists above: `useSessionShare.endSession` narrows
+ * any code through `toEndSessionErrorCode` before the store (a code outside `EndSessionErrorCode`
+ * becomes `unknown`), so the store only ever holds one of these codes. Adding a code to
+ * `EndSessionErrorCode` without adding it here breaks `tsc`.
+ * The codes themselves come from the only port call, `deleteSharedSession`, whose Firebase
+ * adapter throws `network` (offline, timeout) or the result of `mapError`: `auth_unavailable`,
+ * `permission_denied`, `network`, `not_configured` or `unknown`. The deletion never reads the
+ * session, so `not_found`, `expired`, `closed`, `full` and `invalid_data` cannot reach this
+ * message.
  */
 const END_ERROR_CODES = {
   not_configured: true,
@@ -65,7 +68,7 @@ const END_ERROR_CODES = {
   permission_denied: true,
   auth_unavailable: true,
   unknown: true,
-} as const satisfies Partial<Record<SessionShareErrorCode, true>>;
+} as const satisfies Record<EndSessionErrorCode, true>;
 
 type Catalogue = Record<string, unknown>;
 
@@ -111,5 +114,16 @@ describe('i18n messages of the typed error codes', () => {
 
     expect(typeof value).toBe('string');
     expect(String(value).trim()).not.toBe('');
+  });
+
+  // [ADDED] "Abonnement dont la connexion anonyme échoue": MapScreen shows
+  // `t('share:sync.error', { reason: t(`share:errors.${code}`) })`, so the message must carry the
+  // `{{reason}}` placeholder, or the cause would be dropped silently.
+  it.each(LANGUAGES)('%s: share:sync.error is a non-empty string with {{reason}}', (language) => {
+    const value = lookup(loadCatalogue(language, 'share'), 'sync.error');
+
+    expect(typeof value).toBe('string');
+    expect(String(value).replace('{{reason}}', '').trim()).not.toBe('');
+    expect(String(value)).toContain('{{reason}}');
   });
 });

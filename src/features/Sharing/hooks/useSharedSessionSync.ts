@@ -22,6 +22,12 @@
  *              **Unsubscribes** on unmount AND on any sessionId change
  *              (effect cleanup) → no subscription leak.
  *
+ *              [ADDED] A subscription that fails (anonymous sign-in refused, listener
+ *              cancelled by the server, subscription that cannot be set up) is
+ *              exposed as `subscriptionErrorCode`; the shared session stays shown in
+ *              its last state (nothing is purged). No new attempt is made
+ *              automatically: `retry()` subscribes again.
+ *
  *              Presentation goes through the port via the container: it NEVER
  *              imports firebase (dependency rule).
  *
@@ -33,7 +39,13 @@
  */
 
 // [ADDED] F5 — Orchestration hook for the live sync of a shared session
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  SessionShareError,
+  type SessionShareErrorCode,
+  type SessionShareUnsubscribe,
+  type SharedSessionUpdateHandler,
+} from '@services/domain/sharing/ISessionShareService';
 import { getContainer } from '@services/serviceContainer';
 import { useSessionStore } from '@state/useSessionStore';
 import { useSharedSessionStore } from '@state/useSharedSessionStore';
@@ -58,6 +70,32 @@ export interface UseSharedSessionSyncOptions {
 }
 
 /**
+ * [ADDED] Result of useSharedSessionSync.
+ */
+export interface UseSharedSessionSyncResult {
+  /**
+   * Error code of the failed subscription (namespace share.errors.*), or null while the
+   * subscription works, is being set up, or when the session is not shared. Back to null on every
+   * new subscription (retry, new share, other session).
+   */
+  subscriptionErrorCode: SessionShareErrorCode | null;
+  /**
+   * Subscribes again to the shared session (after a failure). No-op while the session is not
+   * shared.
+   */
+  retry: () => void;
+}
+
+/**
+ * Maps a subscription failure to a sharing error code (namespace share.errors.*).
+ *
+ * @param error - Error raised by the subscription
+ * @returns Typed sharing error code
+ */
+const toErrorCode = (error: unknown): SessionShareErrorCode =>
+  error instanceof SessionShareError ? error.code : 'unknown';
+
+/**
  * Subscribes to the shared session while shared mode is active and propagates
  * every remote update into the stores (live).
  *
@@ -69,9 +107,23 @@ export interface UseSharedSessionSyncOptions {
  * device, with nothing telling the guest. It is now purged (`resetSession`), and
  * `onEndedRemotely` lets the screen stop the tracking and inform the guest.
  *
+ * [MODIFIED] "Abonnement dont la connexion anonyme échoue": a failed subscription used to leave
+ * the screen waiting for updates that would never come. Its code is now returned
+ * (`subscriptionErrorCode`) with a `retry()` that subscribes again; the shared session stays
+ * shown in its last state.
+ *
+ * The error code lives in the hook's local state, not in `useSharedSessionStore`: MapScreen is its
+ * only reader, and it belongs to ONE subscription. The effect's cleanup clears it, and the cleanup
+ * runs before every new subscription (retry, other session, shared again under the same id after
+ * a purge) and when shared mode ends, so a code never outlives its subscription. This is unlike
+ * `endErrorCode`, which must survive the shared state it was raised for being re-read.
+ *
  * @param options - Optional callbacks (see {@link UseSharedSessionSyncOptions})
+ * @returns Subscription error code + retry action (see {@link UseSharedSessionSyncResult})
  */
-export const useSharedSessionSync = (options?: UseSharedSessionSyncOptions): void => {
+export const useSharedSessionSync = (
+  options?: UseSharedSessionSyncOptions,
+): UseSharedSessionSyncResult => {
   // STABLE references only (Zustand v5) — no derived value.
   const isShared = useSharedSessionStore((s) => s.isShared);
   const sessionId = useSharedSessionStore((s) => s.sessionId);
@@ -79,6 +131,18 @@ export const useSharedSessionSync = (options?: UseSharedSessionSyncOptions): voi
   const clearShared = useSharedSessionStore((s) => s.clearShared);
   const loadSharedSession = useSessionStore((s) => s.loadSharedSession);
   const resetSession = useSessionStore((s) => s.resetSession); // [ADDED]
+
+  // [ADDED] Failure of the current subscription, and the attempt counter that `retry()` bumps:
+  // a dependency of the subscription effect, so bumping it re-subscribes.
+  const [subscriptionErrorCode, setSubscriptionErrorCode] = useState<SessionShareErrorCode | null>(
+    null,
+  );
+  const [attempt, setAttempt] = useState(0);
+
+  const retry = useCallback((): void => {
+    console.log(`[INFO][useSharedSessionSync][retry][?][${timestamp()}] Retrying subscription`);
+    setAttempt((current) => current + 1);
+  }, []);
 
   // [ADDED] Latest callback kept in a ref: a new callback on every render must not re-subscribe.
   const onEndedRemotelyRef = useRef(options?.onEndedRemotely);
@@ -100,7 +164,29 @@ export const useSharedSessionSync = (options?: UseSharedSessionSyncOptions): voi
     // a dependency of this effect, so a role change always comes with a re-subscription.
     const { isOwner } = useSharedSessionStore.getState();
 
-    const unsubscribe = sessionShareService.subscribeToSharedSession(sessionId, (shared) => {
+    // [ADDED] Set to false by the cleanup: a failure of this subscription reported afterwards
+    // (the adapter does not, this is a safety net) must not show on the next one.
+    let active = true;
+
+    /**
+     * Records the failure of this subscription. Nothing is purged: the shared session stays shown
+     * in its last state until `retry()`.
+     *
+     * @param error - Subscription failure
+     */
+    const handleFailure = (error: unknown): void => {
+      if (!active) {
+        return;
+      }
+      const code = toErrorCode(error);
+      setSubscriptionErrorCode(code);
+      console.error(
+        `[ERROR][useSharedSessionSync][subscribe][?][${timestamp()}] ` +
+          `Shared session subscription failed | code: ${code}`,
+      );
+    };
+
+    const handleUpdate: SharedSessionUpdateHandler = (shared) => {
       if (shared === null) {
         // [FIXED] Owner ending the session (`useSessionShare.endSession`, deletion in progress):
         // with RTDB latency compensation, `remove()` fires this null event LOCALLY, before the
@@ -138,18 +224,35 @@ export const useSharedSessionSync = (options?: UseSharedSessionSyncOptions): voi
       // (participants + midpoint recomputed live).
       syncFromRemote(shared.meta, shared.members);
       loadSharedSession(shared);
-    });
+    };
 
-    console.log(
-      `[INFO][useSharedSessionSync][subscribe][?][${timestamp()}] Subscribed to shared session`,
-    );
+    // [ADDED] ERR-001: a subscription that cannot be set up at all (e.g. `not_configured`) used
+    // to throw out of the effect; it is now shown like a later failure, with the same retry.
+    let unsubscribe: SessionShareUnsubscribe | null = null;
+    try {
+      unsubscribe = sessionShareService.subscribeToSharedSession(
+        sessionId,
+        handleUpdate,
+        handleFailure,
+      );
+      console.log(
+        `[INFO][useSharedSessionSync][subscribe][?][${timestamp()}] Subscribed to shared session`,
+      );
+    } catch (error: unknown) {
+      handleFailure(error);
+    }
 
-    // Unsubscribe on unmount AND on any sessionId change.
+    // Unsubscribe on unmount AND on any sessionId change (and on retry). [ADDED] The failure of
+    // this subscription is cleared with it: the next subscription starts without an error.
     return () => {
-      unsubscribe();
+      active = false;
+      unsubscribe?.();
+      setSubscriptionErrorCode(null);
       console.log(
         `[INFO][useSharedSessionSync][cleanup][?][${timestamp()}] Unsubscribed from shared session`,
       );
     };
-  }, [isShared, sessionId, syncFromRemote, clearShared, loadSharedSession, resetSession]);
+  }, [isShared, sessionId, attempt, syncFromRemote, clearShared, loadSharedSession, resetSession]);
+
+  return { subscriptionErrorCode, retry };
 };

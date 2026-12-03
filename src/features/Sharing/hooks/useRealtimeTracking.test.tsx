@@ -1,16 +1,20 @@
 /**
  * @file useRealtimeTracking.test.tsx
- * @description Tests unitaires du hook d'orchestration useRealtimeTracking (F4).
- *              Unit tests for the useRealtimeTracking orchestration hook (F4).
+ * @description Unit tests for the useRealtimeTracking orchestration hook (F4).
  *
- *              Couvre : throttle batterie (5s mouvement / 30s arrêt), coupure en
- *              arrière-plan (AppState), publication conditionnée au consentement
- *              (RGPD), leaveSession + purge au stop.
+ *              Covers: battery throttle (5s moving / 30s stopped), background
+ *              cutoff (AppState), publishing gated by consent (GDPR),
+ *              leaveSession + purge on stop.
+ *              [ADDED] Subscription failure (anonymous sign-in refused, listener
+ *              cancelled by the server): shown through `trackingErrorCode` after
+ *              any GPS or publish failure, `isSubscriptionFailed`,
+ *              `isSubscriptionErrorShown` (false while a GPS or publish failure
+ *              hides it), and `retrySubscription`.
  *
  * @module features/Sharing/hooks/useRealtimeTracking.test
  */
 
-// [ADDED] F4 — Tests unitaires useRealtimeTracking
+// [ADDED] F4 — useRealtimeTracking unit tests
 import { act, renderHook } from '@testing-library/react-native';
 import { AppState } from 'react-native';
 import type { AppStateStatus } from 'react-native';
@@ -21,7 +25,10 @@ import type {
   PositionSample,
   WatchPositionCallback,
 } from '@services/domain/geolocation/IGeolocationService';
-import { RealtimeError } from '@services/domain/realtime/IRealtimeService';
+import {
+  RealtimeError,
+  type RealtimeErrorHandler,
+} from '@services/domain/realtime/IRealtimeService';
 import { useRealtimeStore } from '@state/useRealtimeStore';
 import { useSessionStore } from '@state/useSessionStore';
 import { useSharedSessionStore } from '@state/useSharedSessionStore';
@@ -48,7 +55,7 @@ jest.mock('@services/serviceContainer', () => ({
 const SESSION_ID = 'session-001';
 const PARTICIPANT_ID = '550e8400-e29b-41d4-a716-446655440000';
 
-/** Capture le callback passé à watchPosition pour émettre des samples à la demande. */
+/** Captures the callback passed to watchPosition to emit samples on demand. */
 let emitSample: WatchPositionCallback;
 
 const makeSample = (overrides: Partial<PositionSample> = {}): PositionSample => ({
@@ -94,7 +101,7 @@ describe('useRealtimeTracking', () => {
       return clearWatch;
     });
 
-    // App au premier plan par défaut
+    // App in the foreground by default
     Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true });
     jest.spyOn(AppState, 'addEventListener').mockReturnValue({
       remove: appStateRemove,
@@ -113,11 +120,15 @@ describe('useRealtimeTracking', () => {
 
       act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
 
-      // start() ne fait que s'abonner (voir les autres) + écouter AppState.
-      expect(mockSubscribe).toHaveBeenCalledWith(SESSION_ID, expect.any(Function));
+      // start() only subscribes (see the others) + listens to AppState.
+      expect(mockSubscribe).toHaveBeenCalledWith(
+        SESSION_ID,
+        expect.any(Function),
+        expect.any(Function),
+      );
       expect(AppState.addEventListener).toHaveBeenCalledWith('change', expect.any(Function));
-      // Le watch GPS local n'est PAS démarré par start() seul (opti batterie +
-      // RGPD) : il dépend du consentement de partage.
+      // The local GPS watch is NOT started by start() alone (battery optimization +
+      // GDPR): it depends on sharing consent.
       expect(mockWatchPosition).not.toHaveBeenCalled();
     });
 
@@ -127,7 +138,7 @@ describe('useRealtimeTracking', () => {
       act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
       expect(mockWatchPosition).not.toHaveBeenCalled();
 
-      // L'octroi du consentement (à chaud) déclenche le watch via l'effet réactif.
+      // Granting consent (on the fly) starts the watch through the reactive effect.
       act(() => useRealtimeStore.getState().setSharingConsent(true));
 
       expect(mockWatchPosition).toHaveBeenCalledTimes(1);
@@ -140,7 +151,7 @@ describe('useRealtimeTracking', () => {
       act(() => useRealtimeStore.getState().setSharingConsent(true));
       expect(mockWatchPosition).toHaveBeenCalledTimes(1);
 
-      // La révocation du consentement coupe le watch GPS (mode voir-seulement).
+      // Revoking consent stops the GPS watch (view-only mode).
       act(() => useRealtimeStore.getState().setSharingConsent(false));
 
       expect(clearWatch).toHaveBeenCalled();
@@ -170,21 +181,21 @@ describe('useRealtimeTracking', () => {
     });
   });
 
-  // ─── Consentement (RGPD) ──────────────────────────────────
+  // ─── Consent (GDPR) ───────────────────────────────────────
   describe('consent gating', () => {
     it('does NOT watch GPS nor publish without sharing consent', () => {
       const { result } = renderHook(() => useRealtimeTracking());
       act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
 
-      // Sans consentement, aucun watch GPS n'est démarré : il n'existe donc
-      // aucun callback pour émettre des échantillons → aucune publication.
+      // Without consent, no GPS watch is started: there is therefore no
+      // callback to emit samples → no publish.
       expect(mockWatchPosition).not.toHaveBeenCalled();
       expect(mockPublish).not.toHaveBeenCalled();
     });
 
     it('publishes when consent is granted', () => {
       const { result } = renderHook(() => useRealtimeTracking());
-      // start() réinitialise le store (startTracking) → on consent APRÈS start.
+      // start() resets the store (startTracking) → consent is given AFTER start.
       act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
       act(() => useRealtimeStore.getState().setSharingConsent(true));
 
@@ -199,9 +210,9 @@ describe('useRealtimeTracking', () => {
     });
   });
 
-  // ─── Throttle batterie ────────────────────────────────────
+  // ─── Battery throttle ─────────────────────────────────────
   describe('battery throttle', () => {
-    /** Démarre le suivi puis accorde le consentement (l'ordre compte : start reset). */
+    /** Starts tracking then grants consent (the order matters: start resets). */
     const startWithConsent = (result: { current: ReturnType<typeof useRealtimeTracking> }) => {
       act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
       act(() => useRealtimeStore.getState().setSharingConsent(true));
@@ -211,16 +222,16 @@ describe('useRealtimeTracking', () => {
       const { result } = renderHook(() => useRealtimeTracking());
       startWithConsent(result);
 
-      // 1er sample publie immédiatement (lastPublishAt=0)
+      // 1st sample publishes immediately (lastPublishAt=0)
       act(() => emitSample(makeSample({ speed: 20 })));
       expect(mockPublish).toHaveBeenCalledTimes(1);
 
-      // 4s plus tard : encore throttlé
+      // 4s later: still throttled
       act(() => jest.advanceTimersByTime(4_000));
       act(() => emitSample(makeSample({ speed: 20 })));
       expect(mockPublish).toHaveBeenCalledTimes(1);
 
-      // > 5s depuis la 1ère publication : nouvelle publication
+      // > 5s since the 1st publish: new publish
       act(() => jest.advanceTimersByTime(1_500));
       act(() => emitSample(makeSample({ speed: 20 })));
       expect(mockPublish).toHaveBeenCalledTimes(2);
@@ -233,12 +244,12 @@ describe('useRealtimeTracking', () => {
       act(() => emitSample(makeSample({ speed: 1 })));
       expect(mockPublish).toHaveBeenCalledTimes(1);
 
-      // 10s : toujours throttlé (seuil 30s à l'arrêt)
+      // 10s: still throttled (30s threshold when stopped)
       act(() => jest.advanceTimersByTime(10_000));
       act(() => emitSample(makeSample({ speed: 1 })));
       expect(mockPublish).toHaveBeenCalledTimes(1);
 
-      // > 30s : republie
+      // > 30s: publishes again
       act(() => jest.advanceTimersByTime(21_000));
       act(() => emitSample(makeSample({ speed: 1 })));
       expect(mockPublish).toHaveBeenCalledTimes(2);
@@ -258,26 +269,26 @@ describe('useRealtimeTracking', () => {
       act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
       act(() => useRealtimeStore.getState().setSharingConsent(true));
 
-      // Passage en arrière-plan
+      // Going to the background
       act(() => appStateHandler('background'));
       act(() => jest.advanceTimersByTime(10_000));
       act(() => emitSample(makeSample({ speed: 20 })));
 
       expect(mockPublish).not.toHaveBeenCalled();
 
-      // Retour au premier plan → publication de nouveau autorisée
+      // Back to the foreground → publishing allowed again
       act(() => appStateHandler('active'));
       act(() => emitSample(makeSample({ speed: 20 })));
       expect(mockPublish).toHaveBeenCalledTimes(1);
     });
   });
 
-  // ─── stop : leaveSession + purge ──────────────────────────
+  // ─── stop: leaveSession + purge ───────────────────────────
   describe('stop', () => {
     it('tears down watch/subscribe/appState, calls leave and purges the store', () => {
       const { result } = renderHook(() => useRealtimeTracking());
       act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
-      // Consentement requis pour activer le watch GPS → vérifie son teardown.
+      // Consent required to start the GPS watch → checks its teardown.
       act(() => useRealtimeStore.getState().setSharingConsent(true));
       expect(mockWatchPosition).toHaveBeenCalled();
       useRealtimeStore.setState({ status: 'connected' });
@@ -301,12 +312,12 @@ describe('useRealtimeTracking', () => {
     });
   });
 
-  // ─── Cleanup au démontage ─────────────────────────────────
+  // ─── Cleanup on unmount ───────────────────────────────────
   describe('unmount cleanup', () => {
     it('tears down active subscriptions on unmount', () => {
       const { result, unmount } = renderHook(() => useRealtimeTracking());
       act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
-      // Consentement requis pour activer le watch GPS → vérifie son teardown.
+      // Consent required to start the GPS watch → checks its teardown.
       act(() => useRealtimeStore.getState().setSharingConsent(true));
       expect(mockWatchPosition).toHaveBeenCalled();
 
@@ -318,7 +329,7 @@ describe('useRealtimeTracking', () => {
     });
   });
 
-  // ─── Gestion d'erreur ─────────────────────────────────────
+  // ─── Error handling ───────────────────────────────────────
   describe('error handling', () => {
     it('sets a tracking error, not the connection status, when publish rejects', async () => {
       mockPublish.mockRejectedValue(new RealtimeError('net', 'network'));
@@ -761,6 +772,490 @@ describe('useRealtimeTracking', () => {
     });
   });
 
+  // ─── Subscription failure + retry ─────────────────────────
+  // [ADDED] "Abonnement dont la connexion anonyme échoue"
+  describe('subscription failure', () => {
+    /** onError handlers passed to each subscription, in call order. */
+    let errorHandlers: RealtimeErrorHandler[];
+    let emitError: (error: GeolocationError) => void;
+
+    /**
+     * Fails the most recent subscription.
+     *
+     * @param error - Error passed to its onError
+     */
+    const failLatestSubscription = (
+      error: RealtimeError = new RealtimeError('cancelled', 'permission_denied'),
+    ): void => {
+      act(() => errorHandlers[errorHandlers.length - 1]?.(error));
+    };
+
+    const settle = async (action: () => void): Promise<void> => {
+      await act(async () => {
+        action();
+        await Promise.resolve();
+      });
+    };
+
+    /**
+     * Starts tracking with sharing consent (the order matters: start resets the store).
+     *
+     * @returns The hook result
+     */
+    const startWithConsent = (): { current: ReturnType<typeof useRealtimeTracking> } => {
+      const { result } = renderHook(() => useRealtimeTracking());
+      act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
+      act(() => useRealtimeStore.getState().setSharingConsent(true));
+      return result;
+    };
+
+    beforeEach(() => {
+      errorHandlers = [];
+      emitError = () => undefined;
+      mockSubscribe.mockImplementation(
+        (_id: string, _onUpdate: unknown, onError: RealtimeErrorHandler) => {
+          errorHandlers.push(onError);
+          return unsubscribe;
+        },
+      );
+      mockWatchPosition.mockImplementation(
+        (onSample: WatchPositionCallback, onError: (error: GeolocationError) => void) => {
+          emitSample = onSample;
+          emitError = onError;
+          return clearWatch;
+        },
+      );
+    });
+
+    it('starts without a subscription failure', () => {
+      const { result } = renderHook(() => useRealtimeTracking());
+      act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
+
+      expect(result.current.isSubscriptionFailed).toBe(false);
+      expect(useRealtimeStore.getState().trackingErrorCode).toBeNull();
+    });
+
+    it('shows the failure through trackingErrorCode and isSubscriptionFailed', () => {
+      const { result } = renderHook(() => useRealtimeTracking());
+      act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
+
+      failLatestSubscription();
+
+      expect(useRealtimeStore.getState().trackingErrorCode).toBe('permission_denied');
+      expect(result.current.isSubscriptionFailed).toBe(true);
+      // A tracking error, not a connection status.
+      expect(useRealtimeStore.getState().status).not.toBe('error');
+      expect(useRealtimeStore.getState().errorCode).toBeNull();
+      expect(useRealtimeStore.getState().sessionId).toBe(SESSION_ID);
+    });
+
+    it('shows auth_unavailable for a refused anonymous sign-in', () => {
+      const { result } = renderHook(() => useRealtimeTracking());
+      act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
+
+      failLatestSubscription(new RealtimeError('sign-in', 'auth_unavailable'));
+
+      expect(useRealtimeStore.getState().trackingErrorCode).toBe('auth_unavailable');
+    });
+
+    it('keeps a GPS error shown, then shows the subscription failure once it is cleared', () => {
+      const result = startWithConsent();
+      act(() => emitError(new GeolocationError('gps', 'unavailable')));
+
+      failLatestSubscription();
+
+      expect(useRealtimeStore.getState().trackingErrorCode).toBe('unavailable');
+      expect(result.current.isSubscriptionFailed).toBe(true);
+
+      // Revoking consent clears the GPS failure: the subscription failure still applies.
+      act(() => useRealtimeStore.getState().setSharingConsent(false));
+
+      expect(useRealtimeStore.getState().trackingErrorCode).toBe('permission_denied');
+    });
+
+    it('shows the subscription failure once a publish clears the GPS error', async () => {
+      startWithConsent();
+      act(() => emitError(new GeolocationError('gps', 'unavailable')));
+      failLatestSubscription();
+
+      await settle(() => emitSample(makeSample({ speed: 20 })));
+
+      expect(mockPublish).toHaveBeenCalledTimes(1);
+      expect(useRealtimeStore.getState().trackingErrorCode).toBe('permission_denied');
+    });
+
+    it('keeps a publish failure shown over a later subscription failure', async () => {
+      mockPublish.mockRejectedValueOnce(new RealtimeError('net', 'network'));
+      const result = startWithConsent();
+      await settle(() => emitSample(makeSample({ speed: 20 })));
+      expect(useRealtimeStore.getState().trackingErrorCode).toBe('network');
+
+      failLatestSubscription();
+
+      expect(useRealtimeStore.getState().trackingErrorCode).toBe('network');
+      expect(result.current.isSubscriptionFailed).toBe(true);
+    });
+
+    it('shows the subscription failure again, not null, after a successful publish', async () => {
+      mockPublish.mockRejectedValueOnce(new RealtimeError('net', 'network'));
+      startWithConsent();
+      failLatestSubscription();
+      await settle(() => emitSample(makeSample({ speed: 20 })));
+      expect(useRealtimeStore.getState().trackingErrorCode).toBe('network');
+
+      act(() => jest.advanceTimersByTime(6_000));
+      await settle(() => emitSample(makeSample({ speed: 20 })));
+
+      expect(mockPublish).toHaveBeenCalledTimes(2);
+      expect(useRealtimeStore.getState().trackingErrorCode).toBe('permission_denied');
+    });
+
+    it('lets a GPS error reported after the subscription failure take precedence', () => {
+      startWithConsent();
+      failLatestSubscription();
+      expect(useRealtimeStore.getState().trackingErrorCode).toBe('permission_denied');
+
+      act(() => emitError(new GeolocationError('gps', 'permission_denied')));
+
+      expect(useRealtimeStore.getState().trackingErrorCode).toBe('permission_blocked');
+    });
+
+    it('keeps the GPS cause over a network publish failure launched before it (GPS > network)', async () => {
+      let rejectPublish: (error: unknown) => void = () => undefined;
+      mockPublish.mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectPublish = reject;
+          }),
+      );
+      startWithConsent();
+      act(() => emitSample(makeSample({ speed: 20 })));
+      failLatestSubscription();
+      act(() => emitError(new GeolocationError('gps', 'unavailable')));
+
+      await settle(() => rejectPublish(new RealtimeError('net', 'network')));
+
+      expect(useRealtimeStore.getState().trackingErrorCode).toBe('unavailable');
+    });
+
+    describe('retrySubscription', () => {
+      it('unsubscribes, subscribes again and clears the failure', () => {
+        const result = startWithConsent();
+        failLatestSubscription();
+
+        act(() => result.current.retrySubscription());
+
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+        expect(mockSubscribe).toHaveBeenCalledTimes(2);
+        expect(mockSubscribe).toHaveBeenLastCalledWith(
+          SESSION_ID,
+          expect.any(Function),
+          expect.any(Function),
+        );
+        expect(useRealtimeStore.getState().trackingErrorCode).toBeNull();
+        expect(result.current.isSubscriptionFailed).toBe(false);
+      });
+
+      it('leaves the consent and the GPS watch untouched', () => {
+        const result = startWithConsent();
+        expect(mockWatchPosition).toHaveBeenCalledTimes(1);
+        failLatestSubscription();
+
+        act(() => result.current.retrySubscription());
+
+        expect(useRealtimeStore.getState().hasSharingConsent).toBe(true);
+        expect(useRealtimeStore.getState().sessionId).toBe(SESSION_ID);
+        expect(mockWatchPosition).toHaveBeenCalledTimes(1);
+        expect(clearWatch).not.toHaveBeenCalled();
+        expect(appStateRemove).not.toHaveBeenCalled();
+        expect(mockLeave).not.toHaveBeenCalled();
+        // Publishing keeps working on the same watch.
+        act(() => emitSample(makeSample({ speed: 20 })));
+        expect(mockPublish).toHaveBeenCalledTimes(1);
+      });
+
+      it('shows the GPS error that still applies', () => {
+        const result = startWithConsent();
+        act(() => emitError(new GeolocationError('gps', 'unavailable')));
+        failLatestSubscription();
+
+        act(() => result.current.retrySubscription());
+
+        expect(useRealtimeStore.getState().trackingErrorCode).toBe('unavailable');
+        expect(result.current.isSubscriptionFailed).toBe(false);
+      });
+
+      it('shows the publish failure that still applies', async () => {
+        mockPublish.mockRejectedValueOnce(new RealtimeError('net', 'network'));
+        const result = startWithConsent();
+        await settle(() => emitSample(makeSample({ speed: 20 })));
+        failLatestSubscription();
+
+        act(() => result.current.retrySubscription());
+
+        expect(useRealtimeStore.getState().trackingErrorCode).toBe('network');
+      });
+
+      it('shows a failure of the new subscription', () => {
+        const result = startWithConsent();
+        failLatestSubscription();
+        act(() => result.current.retrySubscription());
+
+        failLatestSubscription(new RealtimeError('offline', 'network'));
+
+        expect(useRealtimeStore.getState().trackingErrorCode).toBe('network');
+        expect(result.current.isSubscriptionFailed).toBe(true);
+      });
+
+      it('shows the error again when the new subscription throws immediately', () => {
+        const result = startWithConsent();
+        failLatestSubscription();
+        mockSubscribe.mockImplementationOnce(() => {
+          throw new RealtimeError('not configured', 'not_configured');
+        });
+
+        act(() => result.current.retrySubscription());
+
+        expect(useRealtimeStore.getState().trackingErrorCode).toBe('not_configured');
+        expect(result.current.isSubscriptionFailed).toBe(true);
+        // Tracking itself goes on.
+        expect(useRealtimeStore.getState().sessionId).toBe(SESSION_ID);
+        expect(useRealtimeStore.getState().status).not.toBe('error');
+      });
+
+      it('maps a non-typed immediate throw to unknown', () => {
+        const result = startWithConsent();
+        failLatestSubscription();
+        mockSubscribe.mockImplementationOnce(() => {
+          throw new Error('boom');
+        });
+
+        act(() => result.current.retrySubscription());
+
+        expect(useRealtimeStore.getState().trackingErrorCode).toBe('unknown');
+      });
+
+      it('does nothing when no session is tracked', () => {
+        const { result } = renderHook(() => useRealtimeTracking());
+
+        act(() => result.current.retrySubscription());
+
+        expect(mockSubscribe).not.toHaveBeenCalled();
+        expect(useRealtimeStore.getState().trackingErrorCode).toBeNull();
+      });
+
+      it('does nothing after stop', () => {
+        const result = startWithConsent();
+        act(() => result.current.stop());
+        mockSubscribe.mockClear();
+
+        act(() => result.current.retrySubscription());
+
+        expect(mockSubscribe).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('stale subscriptions', () => {
+      it('ignores a failure of the subscription replaced by a retry', () => {
+        const result = startWithConsent();
+        failLatestSubscription();
+        const staleHandler = errorHandlers[0];
+        act(() => result.current.retrySubscription());
+
+        act(() => staleHandler?.(new RealtimeError('late', 'network')));
+
+        expect(useRealtimeStore.getState().trackingErrorCode).toBeNull();
+        expect(result.current.isSubscriptionFailed).toBe(false);
+      });
+
+      it('ignores a failure of the subscription replaced by a new start', () => {
+        const { result } = renderHook(() => useRealtimeTracking());
+        act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
+        const staleHandler = errorHandlers[0];
+        act(() => result.current.start('session-002', PARTICIPANT_ID));
+
+        act(() => staleHandler?.(new RealtimeError('late', 'permission_denied')));
+
+        expect(useRealtimeStore.getState().trackingErrorCode).toBeNull();
+        expect(result.current.isSubscriptionFailed).toBe(false);
+      });
+
+      it('ignores a failure reported after stop', () => {
+        const result = startWithConsent();
+        const staleHandler = errorHandlers[0];
+        act(() => result.current.stop());
+
+        act(() => staleHandler?.(new RealtimeError('late', 'permission_denied')));
+
+        expect(useRealtimeStore.getState().trackingErrorCode).toBeNull();
+        expect(result.current.isSubscriptionFailed).toBe(false);
+      });
+    });
+
+    // [ADDED] "Finitions Anonymous Auth" — the "Retry" button only answers the message on screen
+    describe('isSubscriptionErrorShown', () => {
+      it('is false before any failure', () => {
+        const result = startWithConsent();
+
+        expect(result.current.isSubscriptionErrorShown).toBe(false);
+      });
+
+      it('is true when the subscription failure alone is shown', () => {
+        const result = startWithConsent();
+
+        failLatestSubscription();
+
+        expect(result.current.isSubscriptionErrorShown).toBe(true);
+        expect(useRealtimeStore.getState().trackingErrorCode).toBe('permission_denied');
+      });
+
+      it('turns false when a GPS error is reported after the subscription failure', () => {
+        const result = startWithConsent();
+        failLatestSubscription();
+
+        act(() => emitError(new GeolocationError('gps', 'unavailable')));
+
+        expect(result.current.isSubscriptionFailed).toBe(true);
+        expect(result.current.isSubscriptionErrorShown).toBe(false);
+        expect(useRealtimeStore.getState().trackingErrorCode).toBe('unavailable');
+      });
+
+      it('is false when a GPS error is already shown before the subscription fails', () => {
+        const result = startWithConsent();
+        act(() => emitError(new GeolocationError('gps', 'unavailable')));
+
+        failLatestSubscription();
+
+        expect(result.current.isSubscriptionFailed).toBe(true);
+        expect(result.current.isSubscriptionErrorShown).toBe(false);
+        expect(useRealtimeStore.getState().trackingErrorCode).toBe('unavailable');
+      });
+
+      it('is false when a publish failure is already shown before the subscription fails', async () => {
+        mockPublish.mockRejectedValueOnce(new RealtimeError('net', 'network'));
+        const result = startWithConsent();
+        await settle(() => emitSample(makeSample({ speed: 20 })));
+
+        failLatestSubscription();
+
+        expect(result.current.isSubscriptionFailed).toBe(true);
+        expect(result.current.isSubscriptionErrorShown).toBe(false);
+        expect(useRealtimeStore.getState().trackingErrorCode).toBe('network');
+      });
+
+      it('is false when the publish failure and the subscription failure share the same code', async () => {
+        mockPublish.mockRejectedValueOnce(new RealtimeError('net', 'network'));
+        const result = startWithConsent();
+        await settle(() => emitSample(makeSample({ speed: 20 })));
+
+        failLatestSubscription(new RealtimeError('offline', 'network'));
+
+        // The code on screen is the publish failure's, even though it reads the same.
+        expect(useRealtimeStore.getState().trackingErrorCode).toBe('network');
+        expect(result.current.isSubscriptionFailed).toBe(true);
+        expect(result.current.isSubscriptionErrorShown).toBe(false);
+      });
+
+      it('turns true again once a successful publish clears the GPS error', async () => {
+        const result = startWithConsent();
+        failLatestSubscription();
+        act(() => emitError(new GeolocationError('gps', 'unavailable')));
+        expect(result.current.isSubscriptionErrorShown).toBe(false);
+
+        await settle(() => emitSample(makeSample({ speed: 20 })));
+
+        expect(mockPublish).toHaveBeenCalledTimes(1);
+        expect(result.current.isSubscriptionErrorShown).toBe(true);
+        expect(useRealtimeStore.getState().trackingErrorCode).toBe('permission_denied');
+      });
+
+      it('turns true again once revoking consent clears the GPS error', () => {
+        const result = startWithConsent();
+        failLatestSubscription();
+        act(() => emitError(new GeolocationError('gps', 'unavailable')));
+        expect(result.current.isSubscriptionErrorShown).toBe(false);
+
+        act(() => useRealtimeStore.getState().setSharingConsent(false));
+
+        expect(result.current.isSubscriptionErrorShown).toBe(true);
+        expect(useRealtimeStore.getState().trackingErrorCode).toBe('permission_denied');
+      });
+
+      it('turns false after retrySubscription', () => {
+        const result = startWithConsent();
+        failLatestSubscription();
+
+        act(() => result.current.retrySubscription());
+
+        expect(result.current.isSubscriptionErrorShown).toBe(false);
+      });
+
+      it('turns false after stop', () => {
+        const result = startWithConsent();
+        failLatestSubscription();
+
+        act(() => result.current.stop());
+
+        expect(result.current.isSubscriptionErrorShown).toBe(false);
+      });
+
+      it('turns false after a new start', () => {
+        const result = startWithConsent();
+        failLatestSubscription();
+
+        act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
+
+        expect(result.current.isSubscriptionErrorShown).toBe(false);
+      });
+
+      it('no longer lets a GPS error of a stopped tracking hide a new subscription failure', () => {
+        const result = startWithConsent();
+        act(() => emitError(new GeolocationError('gps', 'unavailable')));
+        act(() => result.current.stop());
+
+        act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
+        failLatestSubscription();
+
+        expect(result.current.isSubscriptionErrorShown).toBe(true);
+        expect(useRealtimeStore.getState().trackingErrorCode).toBe('permission_denied');
+      });
+    });
+
+    it('start clears the failure', () => {
+      const { result } = renderHook(() => useRealtimeTracking());
+      act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
+      failLatestSubscription();
+
+      act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
+
+      expect(useRealtimeStore.getState().trackingErrorCode).toBeNull();
+      expect(result.current.isSubscriptionFailed).toBe(false);
+      // A later GPS or publish failure no longer brings it back.
+      act(() => useRealtimeStore.getState().setSharingConsent(true));
+      act(() => useRealtimeStore.getState().setSharingConsent(false));
+      expect(useRealtimeStore.getState().trackingErrorCode).toBeNull();
+    });
+
+    it('stop clears the failure', () => {
+      const result = startWithConsent();
+      failLatestSubscription();
+
+      act(() => result.current.stop());
+
+      expect(useRealtimeStore.getState().trackingErrorCode).toBeNull();
+      expect(result.current.isSubscriptionFailed).toBe(false);
+    });
+
+    it('keeps the same retrySubscription across renders', () => {
+      const { result, rerender } = renderHook(() => useRealtimeTracking());
+      const firstRetry = result.current.retrySubscription;
+
+      rerender(undefined);
+
+      expect(result.current.retrySubscription).toBe(firstRetry);
+    });
+  });
+
   describe('ended shared session', () => {
     const sharedCopy = (isSharedCopy: boolean): MidpointSession => ({
       id: SESSION_ID,
@@ -864,7 +1359,11 @@ describe('useRealtimeTracking', () => {
 
       act(() => result.current.start(SESSION_ID, PARTICIPANT_ID));
 
-      expect(mockSubscribe).toHaveBeenCalledWith(SESSION_ID, expect.any(Function));
+      expect(mockSubscribe).toHaveBeenCalledWith(
+        SESSION_ID,
+        expect.any(Function),
+        expect.any(Function),
+      );
       expect(useRealtimeStore.getState().sessionId).toBe(SESSION_ID);
     });
 
