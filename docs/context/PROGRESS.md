@@ -1,8 +1,48 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-12-03 (tests des règles RTDB sur l'émulateur Firebase, ADR-018 ;
-> correctif `publishLocation`, J-072).
+> Dernière mise à jour : 2026-12-03 (index `memberUids` : midpoint réservé aux membres, `meta` à
+> son propriétaire, ADR-019). Avant : tests des règles RTDB sur l'émulateur Firebase, ADR-018 ;
+> correctif `publishLocation`, J-072.
+
+## Index `memberUids` : midpoint réservé aux membres (2026-12-03, branche `fix/index-member-uids`)
+
+Ferme les deux trous connus d'ADR-017, figés en `assertSucceeds` par le lot précédent.
+Décisions de Cédric (« on suit tes recos ») tracées par **ADR-019**.
+
+- **Règles** (`database.rules.json`) :
+  - `meta/.write` gagne `(!data.exists() || data.child('ownerUid').val() === auth.uid)` : une
+    `meta` existante n'est réécrite que par son propriétaire (ferme l'effacement du midpoint par
+    une réécriture à l'identique).
+  - `meta/midpoint` et `meta/midpointRadius` ont leur propre `.write` : connecté,
+    `meta/ownerUid` présent (pas de `meta` réduite au midpoint sur une session supprimée), et
+    propriétaire ou membre indexé.
+  - Nouveau nœud `sessions/<id>/memberUids/<uid>` = `memberId`, **à côté de `meta`** (écart à
+    ADR-017 et au TODO : sous `meta`, la règle « propriétaire seul » l'aurait bloqué, et `meta`
+    est écrite en bloc). Écrit par son titulaire, retiré aussi par le propriétaire ; valeur :
+    chaîne non vide, sans `/`, qui nomme un membre portant ce `uid`.
+- **Client** (`FirebaseSessionShareService`) : `joinSharedSession` écrit `members/<memberId>` +
+  `memberUids/<uid>` en une mise à jour multi-chemins au niveau session ; `removeMember` (seul
+  appelant : rollback de `JoinSessionUseCase`) retire les deux de même. Le propriétaire n'a pas
+  d'entrée. `memberPath` supprimé (plus utilisé).
+- **Tests** : `databaseRules.test.ts` 34 cas (structure, `meta`, `midpoint`, `memberUids`) ;
+  `FirebaseSessionShareService.test.ts` 88 cas (mises à jour multi-chemins de la jonction et du
+  retrait) ; `databaseRules.rules.test.ts` : les deux anciens trous passent en `assertFails`, + 9
+  cas (index sans membre, vers le membre d'un autre `uid`, écrit pour un autre `uid`, valeur
+  malformée, retrait par le propriétaire accepté, par un inconnu refusé ; midpoint refusé à un
+  membre non indexé ou retiré, accepté au propriétaire), soit **55 cas, passés verts sur
+  l'émulateur le 2026-12-04** (`npm run test:rules`, lancé par Cédric).
+- **Mineurs du lot précédent** : test « attend tous les envois en vol du nœud, pas seulement le
+  dernier » (`FirebaseRealtimeService.test.ts`) ; ligne `leaveSession` d'ARCHITECTURE.
+- **Suite principale** : 98 suites, 1923 tests verts (`npx jest`, 2026-12-03).
+- **Rupture acceptée sans migration** : un invité sur un ancien build n'a pas d'entrée d'index,
+  son `updateMidpoint` est refusé. Un invité qui a rejoint avant le déploiement ne se répare pas en
+  rejoignant à nouveau (déjà membre, rien n'est réécrit) : le propriétaire termine la session, en
+  crée une nouvelle et envoie le nouveau lien. Risque restant : un inconnu qui a le lien peut rejoindre, puis
+  déplacer le midpoint (il apparaît alors dans les membres). Limite : un même `uid` qui rejoint
+  deux fois indexe le dernier membre, et le rollback de celui-ci retire l'entrée.
+- **Reste à Cédric** (RUNBOOK, « Index `memberUids` ») : `npm run test:rules` (passé vert le
+  2026-12-04), installer le nouveau build, **puis** `firebase deploy --only database`, puis vérifier sur deux appareils.
 
 ## Tests des règles RTDB sur l'émulateur Firebase (2026-12-03, branche `test/regles-rtdb-emulateur`)
 
@@ -973,7 +1013,7 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 | ---------------------------------- | ---------------------------------------------------------------------- |
 | Fichiers code (`src/`, hors tests) | 124                                                                    |
 | Suites de tests                    | 98                                                                     |
-| Tests (cas) — `npm run check`      | 1917                                                                   |
+| Tests (cas) — `npm run check`      | 1923                                                                   |
 | Entités core                       | 9                                                                      |
 | Ports                              | 10 (+`IAnonymousAuthService`, 2026-11-30)                              |
 | Use cases                          | 9                                                                      |
@@ -1028,3 +1068,5 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 - **Un composant de feature fixe la feature de l'écran qui l'utilise (F5, 2026-11-26)** : `no-cross-feature-private-import` interdit d'importer le composant d'une autre feature, mais pas ses hooks (J-016). Un écran qui a besoin d'`AddressAutocomplete` (Session) et des hooks de Sharing vit donc dans Session. Après un déplacement, chercher l'ancien chemin dans les docs de contexte, y compris l'arborescence en bloc de code, que `docclaims` ne lit pas (J-069).
 - **`onDisconnect` armé sur un nœud encore absent (Anonymous Auth, 2026-11-30)** : les règles vérifient l'écriture différée dès qu'elle est armée. Au premier `publishLocation`, le nœud participant n'existe pas encore : `onDisconnect(ref).update({ isOnline: false })` seul serait refusé (`.validate` exige `uid`, et un nœud neuf doit porter `newData.uid === auth.uid`). L'écriture différée porte donc `uid` elle aussi.
 - **Promesse partagée libérée hors du `finally` (Anonymous Auth, 2026-11-30)** : dans `FirebaseAnonymousAuthService.ensureSignedIn`, la connexion en vol est libérée par `attempt.then(release, release)`, pas par un `finally` de la fonction asynchrone. Un `throw` synchrone avant le premier `await` exécuterait ce `finally` **avant** l'affectation de `this.pending`, et une promesse rejetée resterait en cache pour toujours (« Réessayer » bloqué).
+- **Un `.write` propre sur un enfant rouvre ce que le parent fermait (index `memberUids`, 2026-12-03)** : RTDB accorde une écriture dès qu'un `.write` du chemin l'accorde, du parent à l'enfant. En donnant à `meta/midpoint` son propre `.write`, la contrainte `hasChildren` de `meta/.write` ne protégeait plus d'une `meta` réduite au midpoint sur une session supprimée : il a fallu ajouter `meta/ownerUid` présent à la règle de l'enfant. Les conditions d'existence du parent se recopient dans l'enfant.
+- **Un nouveau nœud sous la session casse les anciennes règles (index `memberUids`, 2026-12-03)** : le `$other` refusé au niveau session rejette tout chemin inconnu. Un build qui écrit `memberUids` est donc refusé en bloc par les règles en ligne tant qu'elles ne sont pas redéployées ; l'ancien build est refusé par les nouvelles. Ordre : build installé, puis déploiement aussitôt (RUNBOOK).

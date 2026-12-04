@@ -53,7 +53,8 @@ guest-first d'ADR-004 est inchangé.
    - un nœud membre ou participant ne se crée que sous son propre `uid`, ne se modifie que par
      cet `uid`, et se supprime par cet `uid` ou par le propriétaire de la session (branche
      propriétaire limitée à la suppression) ;
-   - `meta.midpoint` et `meta.midpointRadius` restent modifiables par tout utilisateur connecté.
+   - `meta.midpoint` et `meta.midpointRadius` restent modifiables par tout utilisateur connecté
+     (réservés au propriétaire et aux membres indexés depuis le 2026-12-03, ADR-019).
 6. **`leaveSession`** annule l'`onDisconnect` avant de supprimer le nœud du participant. Si
    l'annulation échoue, l'échec est remonté et la suppression est tentée quand même.
 7. **Déploiement.** Build natif avec l'authentification d'abord, puis vidage de `sessions` dans
@@ -89,7 +90,9 @@ déploiement : `docs/context/RUNBOOK.md`.
 
 - **Midpoint modifiable par tout utilisateur connecté** qui connaît l'id : `meta.midpoint` et
   `midpointRadius` ne sont pas réservés aux membres. Les fermer demande un index des membres
-  (`memberUids`), écarté pour ce lot (TODO P3).
+  (`memberUids`), écarté pour ce lot (TODO P3). **Fermé le 2026-12-03 par ADR-019** (index
+  `sessions/<id>/memberUids/<uid>`, hors de `meta`), qui ferme aussi l'effacement du midpoint par
+  une réécriture de `meta` à l'identique.
 - **Lecture par tout utilisateur connecté qui a le lien** : le lien reste la clé de lecture.
 - **Nœud fantôme** : si l'annulation de `onDisconnect` échoue, ou si un participant perd le réseau
   avant de voir la fin de session, le serveur rejoue `{ isOnline: false, uid }` et recrée un nœud
@@ -108,7 +111,8 @@ déploiement : `docs/context/RUNBOOK.md`.
   être membre.
 - **Index `memberUids` dans `meta`** pour réserver le midpoint aux membres : règle de plus sur
   chaque jonction et chaque départ, et une liste à tenir à jour en même temps que `members`.
-  Reporté (TODO P3).
+  Reporté (TODO P3). Repris par ADR-019 le 2026-12-03, avec l'index placé à côté de `meta` et non
+  dedans.
 - **Connexion au démarrage** : crée une identité pour chaque installation, même sans partage, et
   ajoute un appel réseau au lancement, sans gain pour les règles.
 - **Garder le modèle _capability URL_** : laisse ouverts les écrasements de nœuds et le trou

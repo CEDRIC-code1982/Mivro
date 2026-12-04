@@ -13,6 +13,11 @@
  *              equal to `auth.uid` at creation. Rule expressions are split on their top-level
  *              `&&` / `||` so that each test names the clause it guards.
  *
+ *              [ADDED] `memberUids` index (ADR-019): once created, `meta` is written by its
+ *              owner only; `midpoint` and `midpointRadius` stay open to the owner and to an
+ *              indexed member, whose `memberUids/<uid>` entry names a member node stamped with
+ *              that uid.
+ *
  * @module services/infra/realtime/databaseRules.test
  */
 
@@ -21,6 +26,7 @@ import rulesFile from '../../../../database.rules.json';
 const root = rulesFile.rules;
 const session = root.sessions.$sessionId;
 const member = session.members.$memberId;
+const memberUid = session.memberUids.$uid;
 const participant = session.participants.$participantId;
 
 /** Validation that makes a field immutable once written. */
@@ -137,10 +143,12 @@ const requiredChildren = (rule: string): string[] => {
 };
 
 /** Meta fields that the `.write` rule of meta requires to still exist after any write. */
-const requiredMetaFields = Array.from(
-  session.meta['.write'].matchAll(/'([^']+)'/g),
-  ([, field]) => field,
-).sort();
+const requiredMetaFields = requiredChildren(session.meta['.write']).sort();
+
+/** Expression reaching the current session node from the root. */
+const SESSION = "root.child('sessions').child($sessionId)";
+/** Clause that matches the session owner. */
+const IS_OWNER = `${SESSION}.child('meta/ownerUid').val() === auth.uid`;
 
 describe('database.rules.json', () => {
   it('keeps the root closed', () => {
@@ -169,8 +177,11 @@ describe('database.rules.json', () => {
       expect(grants.map(([path]) => path).sort()).toEqual(
         [
           'rules/sessions/$sessionId',
+          'rules/sessions/$sessionId/memberUids/$uid',
           'rules/sessions/$sessionId/members/$memberId',
           'rules/sessions/$sessionId/meta',
+          'rules/sessions/$sessionId/meta/midpoint',
+          'rules/sessions/$sessionId/meta/midpointRadius',
           'rules/sessions/$sessionId/participants/$participantId',
         ].sort(),
       );
@@ -203,10 +214,10 @@ describe('database.rules.json', () => {
       ]);
     });
 
-    it('rejects any node besides meta, members and participants', () => {
+    it('rejects any node besides meta, members, memberUids and participants', () => {
       expect(session.$other['.validate']).toBe(false);
       expect(Object.keys(session).sort()).toEqual(
-        ['$other', '.read', '.write', 'members', 'meta', 'participants'].sort(),
+        ['$other', '.read', '.write', 'memberUids', 'members', 'meta', 'participants'].sort(),
       );
     });
   });
@@ -220,6 +231,7 @@ describe('database.rules.json', () => {
       expect(splitTopLevel(session.meta['.write'], '&&')).toEqual([
         SIGNED_IN,
         "newData.hasChildren(['createdAt', 'expiresAt', 'ownerType', 'status', 'ownerUid'])",
+        "(!data.exists() || data.child('ownerUid').val() === auth.uid)",
       ]);
       expect(session.meta.createdAt['.validate']).toContain(IMMUTABLE_CLAUSE);
       expect(session.meta.expiresAt['.validate']).toContain(IMMUTABLE_CLAUSE);
@@ -298,6 +310,68 @@ describe('database.rules.json', () => {
         expect(session.meta.midpoint.latitude['.validate']).toContain('newData.isNumber()');
         expect(session.meta.midpoint.longitude['.validate']).toContain('newData.isNumber()');
       });
+    });
+  });
+
+  // [ADDED] `memberUids` index (ADR-019).
+  describe('meta ownership and the midpoint grant', () => {
+    it('reserves the rewrite of an existing meta to its owner', () => {
+      const [, , ownership] = splitTopLevel(session.meta['.write'], '&&');
+
+      // Without this clause, any signed-in client that read the session could rewrite `meta` with
+      // identical frozen fields and erase `midpoint` / `midpointRadius`.
+      expect(splitTopLevel(unwrap(ownership ?? ''), '||')).toEqual([
+        '!data.exists()',
+        "data.child('ownerUid').val() === auth.uid",
+      ]);
+    });
+
+    it('grants the same write on midpoint and midpointRadius', () => {
+      expect(session.meta.midpoint['.write']).toBe(session.meta.midpointRadius['.write']);
+    });
+
+    it('opens the midpoint to the owner or an indexed member, on an existing meta only', () => {
+      const [signedIn, metaExists, grant, ...rest] = splitTopLevel(
+        session.meta.midpoint['.write'],
+        '&&',
+      );
+
+      expect(signedIn).toBe(SIGNED_IN);
+      // A midpoint written on a deleted session would recreate a `meta` reduced to it.
+      expect(metaExists).toBe(`${SESSION}.child('meta/ownerUid').exists()`);
+      expect(rest).toEqual([]);
+      const [owner, indexedMember, ...others] = splitTopLevel(unwrap(grant ?? ''), '||');
+      expect(owner).toBe(IS_OWNER);
+      expect(others).toEqual([]);
+      // The index entry alone is not enough: the member node it names must carry the same uid,
+      // so a member removed without its index entry can no longer move the midpoint.
+      expect(splitTopLevel(unwrap(indexedMember ?? ''), '&&')).toEqual([
+        `${SESSION}.child('memberUids').child(auth.uid).isString()`,
+        `${SESSION}.child('members').child(${SESSION}.child('memberUids').child(auth.uid).val()).child('uid').val() === auth.uid`,
+      ]);
+    });
+  });
+
+  describe('memberUids/$uid', () => {
+    it('is written by its own uid, or removed by the owner', () => {
+      const [signedIn, grant, ...rest] = splitTopLevel(memberUid['.write'], '&&');
+
+      expect(signedIn).toBe(SIGNED_IN);
+      expect(rest).toEqual([]);
+      expect(splitTopLevel(unwrap(grant ?? ''), '||')).toEqual([
+        '$uid === auth.uid',
+        `(!newData.exists() && ${IS_OWNER})`,
+      ]);
+    });
+
+    it('names a member node stamped with the same uid', () => {
+      expect(splitTopLevel(memberUid['.validate'], '&&')).toEqual([
+        'newData.isString()',
+        'newData.val().length > 0',
+        // A `/` would let the value reach a node below `members/<memberId>`.
+        "!newData.val().contains('/')",
+        "newData.parent().parent().child('members').child(newData.val()).child('uid').val() === $uid",
+      ]);
     });
   });
 

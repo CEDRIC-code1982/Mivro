@@ -680,6 +680,41 @@ describe('FirebaseRealtimeService', () => {
         expect(callOrder).toEqual(['update', 'cancel', 'remove']);
       });
 
+      it('waits for every publish in flight on the node, not only the last one', async () => {
+        const { callOrder } = holdPositionWrite('resolve');
+        const releases: Array<() => void> = [];
+        mockUpdate.mockImplementation(
+          () =>
+            new Promise<void>((resolve) => {
+              callOrder.push('update');
+              releases.push(resolve);
+            }),
+        );
+
+        const first = service.publishLocation(SESSION_ID, PARTICIPANT_ID, validLocation);
+        const second = service.publishLocation(SESSION_ID, PARTICIPANT_ID, validLocation);
+        const leaving = service.leaveSession(SESSION_ID, PARTICIPANT_ID);
+        await flushPromises();
+        expect(callOrder).toEqual(['update', 'update']);
+
+        // The second write settles first: the departure must still wait for the first one.
+        releases[1]?.();
+        await second;
+        await flushPromises();
+        expect(callOrder).toEqual(['update', 'update', 'onDisconnect.update']);
+
+        releases[0]?.();
+        await Promise.all([first, leaving]);
+        expect(callOrder).toEqual([
+          'update',
+          'update',
+          'onDisconnect.update',
+          'onDisconnect.update',
+          'cancel',
+          'remove',
+        ]);
+      });
+
       it('does not wait for a publish of another participant', async () => {
         const { release, callOrder } = holdPositionWrite('resolve');
 

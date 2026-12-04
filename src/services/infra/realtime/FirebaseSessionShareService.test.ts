@@ -20,6 +20,10 @@
  *              written and `ownerUid` in meta, the flattened multi-path keys of create, and the
  *              subscription attached only once the identity is available.
  *
+ *              [ADDED] `memberUids` index (ADR-019): join writes the member node and the
+ *              `memberUids/<uid>` entry in one multi-path update at the session node, and
+ *              removeMember clears both in one multi-path update.
+ *
  * @module services/infra/realtime/FirebaseSessionShareService.test
  */
 
@@ -311,23 +315,26 @@ describe('FirebaseSessionShareService', () => {
 
   // ─── joinSharedSession ────────────────────────────────────
   describe('joinSharedSession', () => {
-    it('writes the member with its uid at members/{memberId} path', async () => {
+    // [MODIFIED] `memberUids` index (ADR-019): one multi-path update at the session node.
+    it('writes the member and its memberUids entry in one update of the session node', async () => {
       await service.joinSharedSession(SESSION_ID, validMember);
 
-      expect(mockRef).toHaveBeenCalledWith(
-        { __mockDatabase: true },
-        `sessions/${SESSION_ID}/members/${MEMBER_ID}`,
-      );
+      expect(mockRef).toHaveBeenCalledWith({ __mockDatabase: true }, `sessions/${SESSION_ID}`);
+      expect(mockUpdate).toHaveBeenCalledTimes(1);
       expect(mockUpdate).toHaveBeenCalledWith(
-        { __mockRef: true, path: `sessions/${SESSION_ID}/members/${MEMBER_ID}` },
+        { __mockRef: true, path: `sessions/${SESSION_ID}` },
         {
-          uid: UID,
-          displayName: 'Alice',
-          startLocation: {
-            latitude: 48.8566,
-            longitude: 2.3522,
-            formattedAddress: '1 rue de Paris',
+          [`members/${MEMBER_ID}`]: {
+            uid: UID,
+            displayName: 'Alice',
+            startLocation: {
+              latitude: 48.8566,
+              longitude: 2.3522,
+              formattedAddress: '1 rue de Paris',
+            },
           },
+          // The rules accept the entry only if it names a member node stamped with the same uid.
+          [`memberUids/${UID}`]: MEMBER_ID,
         },
       );
     });
@@ -335,13 +342,15 @@ describe('FirebaseSessionShareService', () => {
     it('stamps the current uid over any uid carried by the member', async () => {
       await service.joinSharedSession(SESSION_ID, { ...validMember, uid: 'forged-uid' });
 
-      expect(firstUpdatePayload()).toMatchObject({ uid: UID });
+      expect(firstUpdatePayload()[`members/${MEMBER_ID}`]).toMatchObject({ uid: UID });
+      expect(Object.keys(firstUpdatePayload())).toContain(`memberUids/${UID}`);
+      expect(Object.keys(firstUpdatePayload())).not.toContain('memberUids/forged-uid');
     });
 
     it('includes avatarId only when present', async () => {
       await service.joinSharedSession(SESSION_ID, { ...validMember, avatarId: 'fox' });
 
-      expect(firstUpdatePayload().avatarId).toBe('fox');
+      expect(firstUpdatePayload()[`members/${MEMBER_ID}`]).toMatchObject({ avatarId: 'fox' });
     });
 
     it('waits for the identity before touching the database', async () => {
@@ -848,20 +857,24 @@ describe('FirebaseSessionShareService', () => {
 
   // ─── removeMember ─────────────────────────────────────────
   describe('removeMember', () => {
-    const memberPath = `sessions/${SESSION_ID}/members/${MEMBER_ID}`;
+    const sessionPath = `sessions/${SESSION_ID}`;
     let warnSpy: jest.SpyInstance;
 
     beforeEach(() => {
       warnSpy = jest.spyOn(console, 'warn').mockImplementation();
     });
 
-    it('removes only the members/{memberId} node (GDPR)', async () => {
+    // [MODIFIED] `memberUids` index (ADR-019): the index entry never outlives its member.
+    it('removes only the member node and the caller memberUids entry, in one update (GDPR)', async () => {
       await expect(service.removeMember(SESSION_ID, MEMBER_ID)).resolves.toBeUndefined();
 
-      expect(mockRef).toHaveBeenCalledWith({ __mockDatabase: true }, memberPath);
-      expect(mockRemove).toHaveBeenCalledTimes(1);
-      expect(mockRemove).toHaveBeenCalledWith({ __mockRef: true, path: memberPath });
-      expect(mockUpdate).not.toHaveBeenCalled();
+      expect(mockRef).toHaveBeenCalledWith({ __mockDatabase: true }, sessionPath);
+      expect(mockUpdate).toHaveBeenCalledTimes(1);
+      expect(mockUpdate).toHaveBeenCalledWith(
+        { __mockRef: true, path: sessionPath },
+        { [`members/${MEMBER_ID}`]: null, [`memberUids/${UID}`]: null },
+      );
+      expect(mockRemove).not.toHaveBeenCalled();
       expect(crashReporter.captureException).not.toHaveBeenCalled();
     });
 
@@ -869,7 +882,7 @@ describe('FirebaseSessionShareService', () => {
       await service.removeMember(SESSION_ID, MEMBER_ID);
 
       const signInOrder = authService.ensureSignedIn.mock.invocationCallOrder[0] ?? Number.NaN;
-      const removeOrder = mockRemove.mock.invocationCallOrder[0] ?? Number.NaN;
+      const removeOrder = mockUpdate.mock.invocationCallOrder[0] ?? Number.NaN;
       expect(signInOrder).toBeLessThan(removeOrder);
     });
 
@@ -878,13 +891,13 @@ describe('FirebaseSessionShareService', () => {
 
       await expect(service.removeMember(SESSION_ID, MEMBER_ID)).resolves.toBeUndefined();
 
-      expect(mockRemove).not.toHaveBeenCalled();
+      expect(mockUpdate).not.toHaveBeenCalled();
       expect(crashReporter.captureException).not.toHaveBeenCalled();
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('code: auth_unavailable'));
     });
 
-    it('resolves and reports when remove() rejects', async () => {
-      mockRemove.mockRejectedValue(new Error('permission denied'));
+    it('resolves and reports when update() rejects', async () => {
+      mockUpdate.mockRejectedValue(new Error('permission denied'));
 
       await expect(service.removeMember(SESSION_ID, MEMBER_ID)).resolves.toBeUndefined();
 
@@ -896,7 +909,7 @@ describe('FirebaseSessionShareService', () => {
     });
 
     it('resolves even when the crash reporter throws', async () => {
-      mockRemove.mockRejectedValue(new Error('network unavailable'));
+      mockUpdate.mockRejectedValue(new Error('network unavailable'));
       crashReporter.captureException.mockImplementationOnce(() => {
         throw new Error('crash reporter down');
       });
@@ -916,7 +929,7 @@ describe('FirebaseSessionShareService', () => {
 
       await expect(service.removeMember(SESSION_ID, MEMBER_ID)).resolves.toBeUndefined();
 
-      expect(mockRemove).not.toHaveBeenCalled();
+      expect(mockUpdate).not.toHaveBeenCalled();
       expect(crashReporter.captureException).toHaveBeenCalledWith(
         expect.objectContaining({ code: 'not_configured' }),
         expect.objectContaining({ tags: { feature: 'share' } }),
@@ -924,7 +937,7 @@ describe('FirebaseSessionShareService', () => {
     });
 
     it('resolves on failure without a crash reporter', async () => {
-      mockRemove.mockRejectedValue(new Error('permission denied'));
+      mockUpdate.mockRejectedValue(new Error('permission denied'));
       const bare = new FirebaseSessionShareService(authService);
 
       await expect(bare.removeMember(SESSION_ID, MEMBER_ID)).resolves.toBeUndefined();

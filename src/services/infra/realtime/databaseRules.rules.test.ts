@@ -6,12 +6,19 @@
  *              Run with `npm run test:rules` only (`firebase emulators:exec --only database`,
  *              `jest.rules.config.js`): the main suite ignores `*.rules.test.ts` because it has no
  *              emulator. The structural twin of this suite is `databaseRules.test.ts`; the
- *              reasoning behind each grant is in `database.rules.README.md` (ADR-017, ADR-018).
+ *              reasoning behind each grant is in `database.rules.README.md` (ADR-017, ADR-018,
+ *              ADR-019).
  *
  *              The writes below mirror the adapters: `createSharedSession` (multi-path update of
  *              `meta` + one path per member), `joinSharedSession`, `updateMidpoint`,
  *              `publishLocation` (the position first, then onDisconnect armed), `removeMember`,
  *              `leaveSession` and the owner's `endSession`.
+ *
+ *              [ADDED] `memberUids` index (ADR-019): `joinSharedSession` and `removeMember` write
+ *              the member node and its `memberUids/<uid>` entry in one multi-path update; the
+ *              midpoint is open to the owner and to an indexed member only, and `meta` is
+ *              rewritten by its owner only. The two known gaps of the previous lot are now
+ *              `assertFails`.
  *
  * @module services/infra/realtime/databaseRules.rules.test
  */
@@ -50,6 +57,7 @@ const sessionPath = `sessions/${SESSION_ID}`;
 const metaPath = `${sessionPath}/meta`;
 const memberPath = (memberId: string): string => `${sessionPath}/members/${memberId}`;
 const participantPath = (uid: string): string => `${sessionPath}/participants/${uid}`;
+const memberUidPath = (uid: string): string => `${sessionPath}/memberUids/${uid}`;
 
 const meta = {
   createdAt: CREATED_AT,
@@ -96,6 +104,9 @@ const seededSession = {
     [FRIEND_MEMBER_ID]: memberNode(OWNER_UID, 'Friend'),
     [GUEST_MEMBER_ID]: memberNode(GUEST_UID, 'Guest'),
   },
+  // [ADDED] ADR-019: the guest joined through `joinSharedSession`, which indexed its uid. The
+  // owner has no entry: its own grant does not need one.
+  memberUids: { [GUEST_UID]: GUEST_MEMBER_ID },
   participants: {
     [GUEST_UID]: { ...participantNode(GUEST_UID), updatedAt: CREATED_AT },
   },
@@ -241,14 +252,45 @@ describe('database.rules.json — meta after creation', () => {
     await assertFails(db.ref(metaPath).update({ midpointRadius: -1 }));
   });
 
-  // Known gap (TODO.md, "Index `memberUids`"): any signed-in client that knows the session id
-  // can still move the midpoint. This test pins today's behavior; the `memberUids` lot turns it
-  // into `assertFails`.
-  it('still lets a signed-in stranger update the midpoint (known gap, `memberUids` lot)', async () => {
+  // [MODIFIED] Former known gap, closed by the `memberUids` index (ADR-019).
+  it('refuses the midpoint to a signed-in stranger', async () => {
+    await seed();
+    const db = dbAs(STRANGER_UID);
+
+    await assertFails(db.ref(metaPath).update({ midpoint: LYON, midpointRadius: RADIUS_METERS }));
+    await assertFails(db.ref(metaPath).update({ midpointRadius: RADIUS_METERS }));
+  });
+
+  // [ADDED] ADR-019 — the owner's grant does not depend on the index.
+  it('accepts the `updateMidpoint` write of the owner', async () => {
     await seed();
 
     await assertSucceeds(
+      dbAs(OWNER_UID).ref(metaPath).update({ midpoint: LYON, midpointRadius: RADIUS_METERS }),
+    );
+  });
+
+  it('refuses the midpoint to a member whose uid is not indexed', async () => {
+    await seed();
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context
+        .database()
+        .ref(memberPath('member-unindexed'))
+        .set(memberNode(STRANGER_UID, 'Unindexed'));
+    });
+
+    await assertFails(
       dbAs(STRANGER_UID).ref(metaPath).update({ midpoint: LYON, midpointRadius: RADIUS_METERS }),
+    );
+  });
+
+  // The index entry alone is not enough: the member node it names must still carry the uid.
+  it('refuses the midpoint to a member removed while its index entry remains', async () => {
+    await seed();
+    await assertSucceeds(dbAs(OWNER_UID).ref(memberPath(GUEST_MEMBER_ID)).remove());
+
+    await assertFails(
+      dbAs(GUEST_UID).ref(metaPath).update({ midpoint: LYON, midpointRadius: RADIUS_METERS }),
     );
   });
 
@@ -275,11 +317,19 @@ describe('database.rules.json — session deletion (`endSession`)', () => {
 });
 
 describe('database.rules.json — members', () => {
-  it('accepts the `joinSharedSession` write of a member node stamped with its own uid', async () => {
+  // [MODIFIED] ADR-019 — the member node and its index entry, in one multi-path update.
+  it('accepts the `joinSharedSession` write, then the midpoint of the member it indexed', async () => {
     await seed();
+    const db = dbAs(STRANGER_UID);
 
     await assertSucceeds(
-      dbAs(STRANGER_UID).ref(memberPath('member-new')).update(memberNode(STRANGER_UID, 'New')),
+      db.ref(sessionPath).update({
+        'members/member-new': memberNode(STRANGER_UID, 'New'),
+        [`memberUids/${STRANGER_UID}`]: 'member-new',
+      }),
+    );
+    await assertSucceeds(
+      db.ref(metaPath).update({ midpoint: LYON, midpointRadius: RADIUS_METERS }),
     );
   });
 
@@ -307,10 +357,15 @@ describe('database.rules.json — members', () => {
     );
   });
 
+  // [MODIFIED] ADR-019 — the member node and the caller's index entry, in one update.
   it('lets a member leave (`removeMember`, guest cancelling its own join)', async () => {
     await seed();
 
-    await assertSucceeds(dbAs(GUEST_UID).ref(memberPath(GUEST_MEMBER_ID)).remove());
+    await assertSucceeds(
+      dbAs(GUEST_UID)
+        .ref(sessionPath)
+        .update({ [`members/${GUEST_MEMBER_ID}`]: null, [`memberUids/${GUEST_UID}`]: null }),
+    );
   });
 
   it("lets the owner remove another user's member node, and the nodes it stamped itself", async () => {
@@ -355,6 +410,55 @@ describe('database.rules.json — members', () => {
       }),
     );
     await assertFails(db.ref(memberPath('member-e')).set({ ...valid, extra: true }));
+  });
+});
+
+// [ADDED] ADR-019 — `memberUids/<uid>` = memberId, written with the member node at join time.
+describe('database.rules.json — memberUids index', () => {
+  it('refuses an index entry that names no member node', async () => {
+    await seed();
+
+    await assertFails(dbAs(STRANGER_UID).ref(memberUidPath(STRANGER_UID)).set('member-missing'));
+  });
+
+  it('refuses an index entry that names the member node of another uid', async () => {
+    await seed();
+
+    await assertFails(dbAs(STRANGER_UID).ref(memberUidPath(STRANGER_UID)).set(GUEST_MEMBER_ID));
+  });
+
+  it('refuses writing the index entry of another uid', async () => {
+    await seed();
+
+    // The value passes the .validate (member-guest carries GUEST_UID), so only the
+    // `$uid === auth.uid` clause of the .write can refuse it.
+    await assertFails(dbAs(STRANGER_UID).ref(memberUidPath(GUEST_UID)).set(GUEST_MEMBER_ID));
+  });
+
+  it('refuses a malformed index value', async () => {
+    await seed();
+    const db = dbAs(GUEST_UID);
+
+    await assertFails(db.ref(memberUidPath(GUEST_UID)).set(''));
+    await assertFails(db.ref(memberUidPath(GUEST_UID)).set(true));
+    // A `/` would let the value reach a node below `members/<memberId>`.
+    await assertFails(db.ref(memberUidPath(GUEST_UID)).set(`${GUEST_MEMBER_ID}/uid`));
+  });
+
+  it('lets the owner remove an index entry, and its member node with it', async () => {
+    await seed();
+
+    await assertSucceeds(
+      dbAs(OWNER_UID)
+        .ref(sessionPath)
+        .update({ [`members/${GUEST_MEMBER_ID}`]: null, [`memberUids/${GUEST_UID}`]: null }),
+    );
+  });
+
+  it('refuses the removal of an index entry to a stranger', async () => {
+    await seed();
+
+    await assertFails(dbAs(STRANGER_UID).ref(memberUidPath(GUEST_UID)).remove());
   });
 });
 
@@ -471,16 +575,17 @@ describe('database.rules.json — documented sequences', () => {
     await assertFails(reshare({ ...meta, createdAt: CREATED_AT + 1, expiresAt: EXPIRES_AT + 1 }));
   });
 
-  // Known gap, extension of the open midpoint (`memberUids` lot): writing `meta` replaces the whole
-  // node, and frozen fields accept an identical value. Any signed-in client that read the session
-  // can therefore rewrite `meta` as is and erase `midpoint` / `midpointRadius`.
-  it('lets a signed-in stranger rewrite an identical `meta` and erase the midpoint', async () => {
+  // [MODIFIED] Former known gap, closed by ADR-019: writing `meta` replaces the whole node and
+  // frozen fields accept an identical value, so an identical `meta` used to erase `midpoint` /
+  // `midpointRadius`. An existing `meta` is now rewritten by its owner only, members included.
+  it('refuses an identical `meta` rewrite to anyone but the owner', async () => {
     await seed();
 
-    await assertSucceeds(dbAs(STRANGER_UID).ref(sessionPath).update({ meta }));
+    await assertFails(dbAs(STRANGER_UID).ref(sessionPath).update({ meta }));
+    await assertFails(dbAs(GUEST_UID).ref(sessionPath).update({ meta }));
     await testEnv.withSecurityRulesDisabled(async (context) => {
       const stored = await context.database().ref(`${metaPath}/midpoint`).get();
-      expect(stored.exists()).toBe(false);
+      expect(stored.val()).toEqual(PARIS);
     });
   });
 
@@ -512,7 +617,12 @@ describe('database.rules.json — documented sequences', () => {
       await context.database().ref(memberPath(GUEST_MEMBER_ID)).set(memberNode(GUEST_UID, 'Guest'));
     });
 
-    await assertSucceeds(dbAs(GUEST_UID).ref(memberPath(GUEST_MEMBER_ID)).remove());
+    // [MODIFIED] ADR-019 — the write of `removeMember`, index entry included (absent here).
+    await assertSucceeds(
+      dbAs(GUEST_UID)
+        .ref(sessionPath)
+        .update({ [`members/${GUEST_MEMBER_ID}`]: null, [`memberUids/${GUEST_UID}`]: null }),
+    );
   });
 
   it('refuses a `meta` reduced to the midpoint on a deleted session', async () => {

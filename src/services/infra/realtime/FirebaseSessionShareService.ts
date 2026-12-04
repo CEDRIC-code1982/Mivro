@@ -8,6 +8,7 @@
  *              sessions/{sessionId}/
  *                meta/    { createdAt, expiresAt, ownerType, status, ownerUid, midpoint?, midpointRadius? }
  *                members/{memberId}/  { uid, displayName, avatarId?, startLocation }
+ *                memberUids/{uid}     memberId  ← [ADDED] index of the guests who joined (ADR-019)
  *                participants/{participantId}/  ← F4 live positions (NOT touched here)
  *
  *              Responsibilities:
@@ -17,12 +18,14 @@
  *                session to its `meta.ownerUid`
  *              - create: writes meta (+ [ADDED] `ownerUid`) + members (+ [ADDED] `uid`), one
  *                path per member (multi-path update, does not touch participants)
- *              - join: adds a member (+ [ADDED] `uid`) under members/{memberId}
+ *              - join: adds a member (+ [ADDED] `uid`) under members/{memberId}, and
+ *                [ADDED] its `memberUids/{uid}` index entry in the same multi-path update
  *              - fetch / subscribe: reads meta + members, **validates via Zod** (TS-004);
  *                [ADDED] a subscription that fails afterwards calls its `onError` once
- *              - updateMidpoint: updates meta/midpoint + meta/midpointRadius
- *              - removeMember: removes members/{memberId} (GDPR, best-effort,
- *                never rejects)
+ *              - updateMidpoint: updates meta/midpoint + meta/midpointRadius ([ADDED] the
+ *                rules accept it from the owner or an indexed member only, ADR-019)
+ *              - removeMember: removes members/{memberId} and [ADDED] the caller's
+ *                `memberUids/{uid}` entry (GDPR, best-effort, never rejects)
  *              - delete: removes the whole sessions/{sessionId} node (GDPR);
  *                [MODIFIED] rejects with `network` when offline (`.info/connected`)
  *                or when the server does not answer within DELETE_SESSION_TIMEOUT_MS
@@ -77,6 +80,8 @@ const SESSIONS_NODE = 'sessions';
 const META_NODE = 'meta';
 /** Members sub-node */
 const MEMBERS_NODE = 'members';
+/** [ADDED] Index of the members' uids (`memberUids/{uid}` = memberId, ADR-019) */
+const MEMBER_UIDS_NODE = 'memberUids';
 /** RTDB special path holding the client's connection state (boolean) */
 const CONNECTED_INFO_PATH = '.info/connected';
 /**
@@ -166,8 +171,14 @@ export class FirebaseSessionShareService implements ISessionShareService {
     try {
       // [ADDED] Anonymous Auth — the joining member's node is tied to its own uid.
       const uid = await this.authService.ensureSignedIn();
-      const memberRef = ref(this.db(), this.memberPath(sessionId, member.memberId));
-      await update(memberRef, this.serializeMember(member, uid));
+      // [MODIFIED] `memberUids` index (ADR-019) — the member node and its index entry
+      // (`memberUids/{uid}` = memberId) go in one multi-path update: the rules accept the entry
+      // only if the member node it names carries the same uid, and only an indexed member (or
+      // the owner) may then update the midpoint.
+      await update(ref(this.db(), this.sessionPath(sessionId)), {
+        [`${MEMBERS_NODE}/${member.memberId}`]: this.serializeMember(member, uid),
+        [`${MEMBER_UIDS_NODE}/${uid}`]: member.memberId,
+      });
 
       console.log(
         `[INFO][FirebaseSessionShareService][joinSharedSession][?][${this.timestamp()}] ` +
@@ -335,6 +346,7 @@ export class FirebaseSessionShareService implements ISessionShareService {
    * Removing an absent node is a no-op on RTDB (idempotent). [MODIFIED] The
    * `members/$memberId` rule allows this removal to the client whose uid is
    * stored in the node (the member who just wrote it) and to the owner.
+   * [MODIFIED] Also removes the caller's `memberUids/{uid}` index entry (ADR-019).
    *
    * @param sessionId - Session identifier
    * @param memberId - Member identifier
@@ -343,8 +355,15 @@ export class FirebaseSessionShareService implements ISessionShareService {
   async removeMember(sessionId: string, memberId: string): Promise<void> {
     try {
       // [ADDED] Anonymous Auth — a sign-in failure is swallowed below like any other failure.
-      await this.authService.ensureSignedIn();
-      await remove(ref(this.db(), this.memberPath(sessionId, memberId)));
+      const uid = await this.authService.ensureSignedIn();
+      // [MODIFIED] `memberUids` index (ADR-019) — the member node and the caller's index entry go
+      // in one multi-path update, so that the index never outlives the member it names. The
+      // entry is keyed by the caller's uid: when this uid joined twice, it now names the newer
+      // member, and removing the older one also removes the entry (accepted, ADR-019).
+      await update(ref(this.db(), this.sessionPath(sessionId)), {
+        [`${MEMBERS_NODE}/${memberId}`]: null,
+        [`${MEMBER_UIDS_NODE}/${uid}`]: null,
+      });
       console.log(
         `[INFO][FirebaseSessionShareService][removeMember][?][${this.timestamp()}] ` +
           'Member removed from shared session (GDPR)',
@@ -527,17 +546,6 @@ export class FirebaseSessionShareService implements ISessionShareService {
    */
   private metaPath(sessionId: string): string {
     return `${this.sessionPath(sessionId)}/${META_NODE}`;
-  }
-
-  /**
-   * Path of a member node.
-   *
-   * @param sessionId - Session identifier
-   * @param memberId - Member identifier
-   * @returns Firebase path
-   */
-  private memberPath(sessionId: string, memberId: string): string {
-    return `${this.sessionPath(sessionId)}/${MEMBERS_NODE}/${memberId}`;
   }
 
   /**

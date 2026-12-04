@@ -294,6 +294,66 @@ perd l'accès à la base dès le déploiement (pas d'utilisateur en production, 
 
 Détail par appel client et risques restants : `database.rules.README.md`.
 
+### ⏳ Index `memberUids` : tests, build, puis règles (branche `fix/index-member-uids`, 2026-12-03)
+
+Les règles réservent désormais le midpoint au propriétaire et aux membres indexés
+(`sessions/<id>/memberUids/<uid>`), et la réécriture de `meta` à son propriétaire (ADR-019).
+Aucune migration : **les anciens builds cassent** (pas d'utilisateur en production, rupture
+acceptée).
+
+**L'ordre compte**, dans les deux sens :
+
+- règles en ligne actuelles + nouveau build : la jonction écrit `memberUids`, que ces règles
+  refusent (`$other`) → **jonction refusée en bloc** ;
+- nouvelles règles + ancien build : l'invité n'a pas d'entrée d'index → son `updateMidpoint` est
+  refusé, la jonction échoue après l'écriture du membre.
+
+Les deux ordres cassent donc la jonction pendant la fenêtre entre build et déploiement, mais
+pas avec les mêmes dégâts :
+
+- nouveau build sur les anciennes règles : la mise à jour multi-chemins est refusée en bloc,
+  **rien n'est écrit**, il suffit de rejoindre à nouveau une fois les règles déployées ;
+- ancien build sur les nouvelles règles : le membre est écrit, puis son `updateMidpoint` refusé.
+  La session existant toujours, `JoinSessionUseCase` relance l'erreur sans retirer le membre : il
+  reste un **membre non indexé**, que la re-jonction ne répare pas (voir plus bas), et la session
+  doit être terminée.
+
+D'où l'ordre retenu, dont l'échec se rattrape : tests, build sur tous les appareils de test,
+**puis** déploiement aussitôt, **puis** vérification.
+
+1. **Tests des règles sur l'émulateur** (le sandbox de l'agent ne peut pas les lancer ;
+   55 cas, passés verts le 2026-12-04) :
+
+   ```bash
+   npm run test:rules
+   ```
+
+2. **Installer le nouveau build** (une fois la branche fusionnée) sur chaque appareil de test :
+
+   ```bash
+   npm run ios
+   npx react-native run-android
+   ```
+
+3. **Déployer les règles** :
+
+   ```bash
+   firebase deploy --only database
+   ```
+
+4. **Vérifier sur deux appareils** : créer et partager (propriétaire), rejoindre par le lien
+   (invité) → le midpoint est recalculé chez les deux, sans `permission_denied` ; dans la console
+   RTDB, `sessions/<id>/memberUids/<uid de l'invité>` vaut son `memberId`, et le propriétaire n'a
+   pas d'entrée.
+
+Pas de vidage de `sessions` nécessaire : une session en cours garde ses données, mais un invité
+qui l'a rejointe avant le déploiement n'a pas d'entrée d'index et ne peut plus déplacer son
+midpoint. **Le rejoindre à nouveau ne répare rien**, même sur le nouveau build : son `memberId`
+est déjà dans les membres, la jonction ne réécrit donc ni le membre ni l'entrée d'index
+(`JoinSessionUseCase.ts`, `alreadyMember`), son `updateMidpoint` est refusé et la jonction échoue
+à chaque essai jusqu'à l'expiration de la session. Remède : le propriétaire termine la session
+(ce qui la purge aussi de son appareil), en crée une nouvelle et envoie le nouveau lien.
+
 ### ⏳ Reste à faire
 
 Rebuild natif — `react-native-config` lit `.env` au moment du build, pas au reload Metro.
