@@ -79,6 +79,14 @@
 | J-062 | La sonde du self-test rougit un hook Stop concurrent                | ACCEPTÉ |
 | J-063 | Les revues du lot C voyaient ce que le self-test ne regardait pas   | RÉSOLU  |
 | J-064 | La garde texte ne fermait jamais l'écriture : le noyau la refuse    | RÉSOLU  |
+| J-065 | Rayon POI hors bornes du use case, invisible au hook mocké          | RÉSOLU  |
+| J-066 | Règles RTDB refusant le partage F5, invisible à Firebase mocké      | OUVERT  |
+| J-067 | Marqueur live sous 3:1 sur la tuile, hors du modèle de contraste    | RÉSOLU  |
+| J-068 | Refus de localisation affiché comme un refus du service temps réel  | RÉSOLU  |
+| J-069 | Écran déplacé, ancien chemin dans l'arborescence hors `docclaims`   | RÉSOLU  |
+| J-070 | Rôle propriétaire lu après `clearShared`, chemin sans écran         | RÉSOLU  |
+| J-071 | Tests « sans avertissement après démontage » inopérants (React 19)  | RÉSOLU  |
+| J-072 | `publishLocation` refusé : `onDisconnect` armé sur un nœud absent   | RÉSOLU  |
 
 ---
 
@@ -2995,3 +3003,347 @@ l'ancienne version et son verrou cohérent, donc vert. Ces opérations se font h
 **Règle pour la suite.** Une protection qui peut s'écrire au niveau du système ne s'écrit pas en
 analyse de texte. Un chemin ajouté à `harness-protected.txt` reçoit son `denyWrite` dans le même
 commit, sinon le self-test rougit.
+
+## J-065 — Rayon POI hors des bornes du use case, invisible au hook mocké
+
+**Date** : 2026-11-16 · **Statut** : RÉSOLU — plafond (`fix/poi-rayon-geant`) et plancher
+(`fix/poi-rayon-minuscule`) ; la règle proposée reste à appliquer par Cédric
+
+**Observé.** Au QA, une session Paris + Tokyo affichait « Erreur inattendue » sur la liste des POI.
+`usePOIQuery` passait le rayon de zone tel quel à `SearchPOIUseCase`, qui rejette tout rayon
+au-dessus de 100 km ou en dessous de 100 m (`invalid_input`). Le diagnostic de départ (timeout
+Overpass) était faux pour ce cas : c'est la revue de `fix/poi-rayon-geant` qui a relu le use case.
+Le même rejet vaut toujours pour deux participants à moins de ~200 m l'un de l'autre.
+
+**Cause.** Le contrat entre le hook et le use case n'est testé nulle part : `usePOIQuery.test.ts`
+mocke `searchPOIUseCase.execute`, et les tests du use case ne savent rien du rayon de zone que lui
+passe l'écran. Chaque côté est vert seul ; la jonction, elle, n'est jamais exécutée.
+
+**Correctif.** Rayon de recherche borné dans le hook : plafond à 25 km (sous la borne de 100 km,
+`fix/poi-rayon-geant`), plancher à 500 m (au-dessus de la borne de 100 m, `fix/poi-rayon-minuscule`).
+`usePOIQuery.integration.test.ts` fait tourner le hook avec le vrai `SearchPOIUseCase` (seul le
+service POI mocké), de 1 m à 4 900 km : c'est la règle ci-dessous, appliquée à ce cas.
+
+**Règle proposée (à appliquer par Cédric).** Un hook qui transforme une valeur métier avant un use
+case portant des bornes reçoit au moins un test d'intégration avec le use case **réel** (l'adapter
+seul mocké), aux valeurs limites des deux côtés. Aucun capteur ne le vérifie : c'est au reviewer de
+le demander quand un use case valide ses entrées.
+
+## J-066 — Règles RTDB refusant le partage F5, invisible à Firebase mocké
+
+**Date** : 2026-11-16 · **Statut** : OUVERT — règles corrigées (`fix/regles-rtdb-niveau-session`),
+re-partage corrigé côté client sur la même branche ; redéploiement et règle proposée à traiter
+par Cédric
+
+**Observé.** En reprenant l'item TODO « `sessions/$sessionId` sans `$other: false` », la lecture
+des règles déployées le 2026-08-24 montre qu'elles n'accordent rien au niveau
+`sessions/$sessionId`. Or `FirebaseSessionShareService` y fait `get`, `onValue`, `update` (création)
+et `remove` (suppression RGPD), et `FirebaseRealtimeService` lit le nœud `participants`. Les
+règles RTDB n'étant pas des filtres, ces appels sont refusés : le partage F5 ne peut pas
+fonctionner avec ces règles. La revue du correctif a trouvé un second défaut de même nature : le
+re-partage d'une session déjà partagée, que le client appelait à chaque appui sur « Partager »,
+est refusé par les règles ; corrigé côté client sur la même branche (le lien existant est
+réutilisé, sans écriture en base). La revue suivante en a trouvé un troisième, ouvert par le
+correctif lui-même : la création au niveau session étant désormais accordée tant que `meta`
+n'existe pas, un invité dont la session a été supprimée par le propriétaire (ou purgée à
+l'expiration) pouvait la republier sous le même id, avec les adresses des autres membres et un
+nouveau TTL, sa copie locale survivant au nœud distant. Corrigé côté client sur la même branche :
+une session chargée depuis le partage est marquée (`isSharedCopy`) et n'est plus jamais publiée
+(erreur `closed`). La revue d'après a trouvé un quatrième chemin vers le même nœud : le suivi F4
+de l'invité, indépendant du store partagé, continuait à publier sa position après la fin
+distante ; chaque point recréait sous l'id supprimé un nœud sans `meta`, que la purge
+`purgeExpiredSessions` ignore. Corrigé côté client sur la même branche : `useRealtimeTracking`
+arrête le suivi d'une copie de session partagée dès que le store partagé ne la porte plus, et
+refuse de le démarrer sur une copie terminée.
+
+**Cause.** Les règles et le client ne se rencontrent dans aucun test : les tests des adapters
+mockent `firebase/database`, et rien n'évalue `database.rules.json`. La revue de F5 a lu les
+règles nœud par nœud, sans les confronter aux chemins réellement lus et écrits par le client. La
+vérification sur appareil, qui l'aurait montré, attend toujours.
+
+**Correctif.** Niveau session : lecture ouverte, écriture seulement pour créer (pas encore de
+`meta`) ou supprimer la session entière, `$other` refusé. Test structurel
+`databaseRules.test.ts`, qui fige la forme mais n'évalue rien.
+
+**Règle proposée (à appliquer par Cédric).** Toute modification de `database.rules.json` ou d'un
+chemin RTDB lu ou écrit par un adapter s'accompagne d'un test sur l'émulateur Firebase
+(`@firebase/rules-unit-testing`) qui joue les séquences réelles du client (création, jointure,
+abonnement, re-partage, suppression, puis re-création sur le même id, et suivi actif →
+suppression par le propriétaire → point GPS suivant → nœud absent). En attendant l'émulateur,
+le reviewer confronte chaque `ref()` des adapters RTDB aux règles, chemin par chemin. Côté client,
+toute évolution du cycle de vie d'une session partagée s'accompagne d'un test qui enchaîne les
+hooks **et l'écran** sur la séquence complète (rejoindre → fin distante → action suivante de
+l'utilisateur), et pas seulement sur l'état de départ de chaque hook. La dernière revue l'a
+montré : le refus de `start()` sur une copie terminée était testé dans le hook, mais `MapScreen`
+pose le consentement juste après, sans condition, et le bouton affichait « Arrêter le partage »
+sans rien publier (corrigé dans le hook : pas de consentement sans suivi actif). Un test
+d'intégration de `MapScreen` (copie terminée → « Partager ma position » → « Accepter » → libellé
+inchangé) l'aurait vu. La revue d'après a trouvé pire sur le même refus : il sortait sans arrêter
+le suivi d'une **autre** session (suivi en voir-seulement sur A, `MapScreen` resté monté sous
+`JoinSession`, jonction de B, fin distante de B, puis « Accepter »), et le consentement s'appliquait
+à A, où l'utilisateur avait refusé le partage. Corrigé : un `start()` refusé arrête d'abord tout
+suivi en cours. Deux ajouts à la règle : la séquence « suivi actif sur A → rejoindre B → fin
+distante de B → Accepter » fait partie des séquences à tester, et chaque branche de `start(X)`, refus
+compris, est testée contre l'invariant « la session suivie est X ou aucune ».
+
+## J-067 — Marqueur live sous 3:1 sur la tuile, hors du modèle de contraste
+
+**Date** : 2026-11-19 · **Statut** : RÉSOLU — marqueurs corrigés (`fix/marqueurs-live-contraste`) ;
+paires du test de contraste et test de complétude appliqués le 2026-11-19 (ancien EN-ATTENTE §8)
+
+**Observé.** L'item TODO issu de J-021 signalait le marqueur live en ligne de `SessionMapView` :
+fond `feedback.successBg` et bordure `text.success`, rendus sur les tuiles de carte, qui restent
+claires en mode sombre → ~1,78:1 en mode sombre. En le corrigeant, le marqueur hors ligne échoue
+aussi : en mode clair, sa bordure `border.strong` (`neutral[400]`) donne ≈ 2,23:1 sur la tuile
+claire `#F1EFE9`, alors que son point `text.tertiary` (`neutral[500]`, ≈ 4,2:1) passe ; en mode
+sombre, c'est le point qui échoue (`text.tertiary` y vaut `neutral[400]`, ≈ 2,2:1). Un marqueur
+sous 3:1 (WCAG 1.4.11) se perd sur le fond de carte.
+
+**Cause.** J-021 a créé la famille `theme.color.map.*`, calée sur les tuiles, mais le test de
+contraste n'y confronte que `map.stroke` : un marqueur peint avec des tokens de surface du thème
+n'entre dans aucune paire, et aucun capteur ne relie un style de `SessionMapView` au fond sur
+lequel il est rendu. Le défaut du marqueur hors ligne n'avait même pas été relevé par J-021.
+
+**Correctif.** Quatre tokens `map.liveOnline` (`success[700]`), `map.liveOnlineFill`
+(`success[50]`), `map.liveOffline` (`neutral[600]`), `map.liveOfflineFill` (`neutral[100]`),
+identiques en clair et en sombre, comme `map.stroke`. Le marqueur live (fond, bordure, point)
+n'utilise plus qu'eux ; deux tests de `SessionMapView.test.tsx` le vérifient sous les deux thèmes,
+et échouent sur l'ancien composant. Ratios calculés à la main, bordure et point :
+
+| Token                         | Tuile claire `#F1EFE9` | Tuile blanche | Sur son remplissage |
+| ----------------------------- | ---------------------- | ------------- | ------------------- |
+| `map.liveOnline` (`#15803D`)  | ≈ 4,36:1               | ≈ 5,02:1      | ≈ 4,56:1            |
+| `map.liveOffline` (`#52525B`) | ≈ 6,72:1               | ≈ 7,73:1      | ≈ 7,03:1            |
+
+**Règle appliquée (2026-11-19, session déverrouillée).** Ancien EN-ATTENTE §8 : les paires `map.live*` dans
+`contrast.test.ts`, et un test de complétude qui exige, pour chaque token `map.*` non décoratif,
+une paire par tuile (avant-plan) ou une paire avec son avant-plan (remplissage `*Fill`). Un
+nouveau token de carte ne peut plus alors échapper au modèle. Reste non couvert : un composant de
+carte qui utiliserait un token de surface au lieu d'un token `map.*`. Le reviewer le vérifie sur
+tout style rendu dans un `MapView`.
+
+**Deuxième défaut, dans la proposition elle-même.** La première version du §8, écrite sans être
+exécutée, avait un test de complétude qui ne cherchait qu'une mention `map.<token>` dans un
+libellé : la paire `map.liveOnline on map.liveOnlineFill` suffisait à le satisfaire, et retirer
+les paires sur les tuiles le laissait vert. Elle annonçait aussi 8 paires au lieu de 12, et une
+ligne dépassait 100 colonnes une fois indentée. La revue l'a trouvé en appliquant le patch sur
+une copie. La ligne repliée à la main a été recollée par Prettier, qui formate aussi le code du
+markdown sans connaître l'indentation finale : le §8 demande donc un `npm run format` après
+collage. Règle de processus : tout code proposé dans EN-ATTENTE est appliqué à une copie
+temporaire du fichier visé avant d'être écrit, passé à Prettier, à ESLint et aux tests, et
+chaque affirmation de mutation (« rougit si l'on retire X ») est vérifiée en retirant chaque
+élément, un à un. La copie est faite à partir du snippet **tel qu'il est écrit dans le
+markdown**, après son formatage, et non à partir du script qui l'a produit. Rien d'outillable :
+c'est au reviewer de rejouer la vérification.
+
+## J-068 — Refus de localisation affiché comme un refus du service temps réel
+
+**Date** : 2026-11-19 · **Statut** : RÉSOLU — `fix/erreurs-temps-reel-carte`
+
+**Observé.** En faisant afficher par `MapScreen` les erreurs de `useRealtimeStore` (ERR-003), la
+revue relève qu'une localisation refusée pendant le suivi afficherait « Accès refusé au service
+temps réel. » : l'utilisateur serait orienté vers un problème de service et non vers ses réglages,
+et VoiceOver lui annoncerait ce texte faux. Le défaut existait avant, mais restait invisible tant
+qu'aucun écran ne montrait ces erreurs.
+
+**Cause.** `permission_denied` est à la fois un `GeolocationErrorCode` et un `RealtimeErrorCode`.
+`toErrorCode` (`useRealtimeTracking.ts`) transmettait le code GPS tel quel dans l'espace de
+clés `realtime.errors.*`, où `permission_denied` décrit un refus Firebase. `RNGeolocationService`
+ne produit d'ailleurs jamais `permission_blocked` depuis le watch : le code natif 1 donne toujours
+`permission_denied`. `useCreateSessionFlow` avait déjà traduit les codes GPS vers ses propres
+clés (`gps_permission_denied`) ; le hook du temps réel ne le faisait pas. Aucun test ne confrontait
+une erreur du watch au code posé dans le store.
+
+**Correctif.** `toErrorCode` traduit le `permission_denied` du GPS en `permission_blocked`
+(« La localisation est bloquée. Active-la dans les réglages. »), clé existante ; les autres codes
+GPS (`unavailable`, `timeout`, `inaccurate`) ont déjà leur propre texte GPS. Un refus Firebase
+garde `permission_denied`.
+
+**Règle appliquée.** Tests de `useRealtimeTracking` qui émettent une `GeolocationError` depuis le
+watch et vérifient le code posé, en regard d'une `RealtimeError('permission_denied')` qui garde le
+sien : ils rougissent sur l'ancien `toErrorCode` (vérifié en retirant le correctif : 1 test rouge).
+Reste non couvert par un capteur : un nouveau code partagé entre deux domaines d'erreur. Le
+reviewer vérifie, pour tout mapping vers une clé i18n, que chaque code source a le sens du texte
+affiché.
+
+## J-069 — Écran déplacé, ancien chemin dans l'arborescence d'`ARCHITECTURE.md`, hors de `docclaims`
+
+**Date** : 2026-11-26 · **Statut** : RÉSOLU pour l'occurrence (`fix/jonction-invite-fin-de-session`) ;
+la règle proposée reste à appliquer par Cédric
+
+**Observé.** Le lot a déplacé `JoinSessionScreen` de `src/features/Sharing/screens/` vers
+`src/features/Session/screens/JoinSessionScreen/`. `ARCHITECTURE.md` plaçait toujours l'écran dans
+Sharing (ligne `Sharing/ … screens/JoinSessionScreen/` de l'arborescence), et `npm run check`
+restait vert. C'est la relecture des docs qui l'a vu. La même relecture a trouvé deux chemins morts
+plus anciens dans le même fichier : `navigation/linking.ts` et `navigation/types.ts`, alors que le
+dossier est `src/navigations/`.
+
+**Cause.** `docclaims` (`scripts/check-docs-claims.py`) ne teste que les chemins **entre
+backticks qui commencent par `src/`**, et il **saute les blocs de code**. Or l'arborescence de
+`ARCHITECTURE.md` est un bloc de code, dont les chemins sont relatifs à leur ligne
+(`Sharing/` + `screens/JoinSessionScreen/`), et le texte cite souvent des chemins sans le préfixe
+`src/` (`navigation/linking.ts`, `features/Session/components/`). Le capteur annonce cette limite
+dans son en-tête (« only `src/` paths are checked for existence ») : il n'est pas faux, il ne
+regarde pas là où la doc décrit l'arbre.
+
+**Correctif.** Arborescence corrigée (Session porte `JoinSessionScreen`, `components/`,
+`useJoinStartPoint` ; Sharing n'a plus d'écran ; `gpsFailureCode` sous `domain/geolocation/`),
+chemins `navigations/` corrigés.
+
+**Règle proposée (à appliquer par Cédric).** Étendre `docclaims` à deux formes de chemin qu'il ne
+lit pas :
+
+1. L'arborescence de `ARCHITECTURE.md` (bloc sous « Arborescence réelle de `src/` ») : pour chaque
+   ligne de feature, développer `screens/{A,B}/`, `hooks/{x,y}` et `components/{…}` en chemins
+   `src/features/<Feature>/…` et vérifier qu'ils existent (un hook = `x.ts` ou `x.tsx`). Le sens
+   inverse, chaque dossier de `src/features/*/screens/` présent dans l'arborescence, aurait aussi
+   vu l'écran absent de la ligne Session.
+2. Les chemins entre backticks d'une doc de contexte qui commencent par un dossier de premier niveau
+   de `src/` (`features/`, `services/`, `navigations/`, `components/`…) : les résoudre depuis
+   `src/`. Cela aurait vu `navigation/linking.ts`.
+
+Le seul test « chaque chemin `src/…` cité existe » ne suffit pas : il est déjà en place, et les
+trois chemins morts lui échappaient.
+
+**Numérotation.** La branche `fix/ios-sdk-27` (non fusionnée) numérote aussi J-065 et J-066, avec
+d'autres sujets que ceux de ce fichier : collision à résoudre à la fusion. J-069 n'y est pas pris.
+
+## J-070 — Rôle propriétaire lu après `clearShared`, dans un chemin qu'aucun écran n'atteint
+
+**Date** : 2026-11-26 · **Statut** : RÉSOLU pour l'occurrence (`fix/jonction-invite-fin-de-session`) ;
+la règle de test est en place, la piste de capteur reste à évaluer par Cédric
+
+**Observé.** Défaut latent, trouvé par le reviewer et non par le harness : `npm run check` était
+vert. `useSharedSessionSync` lisait `isOwner` à l'arrivée de l'événement « nœud supprimé ». Or
+`useCreateSessionFlow.reset` enchaîne `deleteSharedSession`, puis `clearShared()`, qui remet
+`isOwner` à false, puis `resetSession`. RNFirebase livre l'événement null de façon asynchrone,
+donc après `clearShared()` : le propriétaire qui termine sa session aurait pris le chemin membre,
+avec `stop()` du suivi et l'alerte « session terminée » sur son propre appareil. Latent, parce
+qu'aucun écran n'appelle `reset` aujourd'hui : le nœud ne disparaît que par la purge à
+expiration (`purgeExpiredSessions`).
+
+**Cause.** Les tests du hook posaient `isOwner: true` dans le store, puis déclenchaient la
+suppression : ils ne passaient jamais par le vrai `reset`, qui change le rôle avant l'événement.
+L'ordre réel (`clearShared` avant le null de RNFirebase) n'existait dans aucun test. Et la doc
+décrivait le chemin propriétaire (« le propriétaire, qui a lui-même terminé la session… ») comme
+s'il avait une interface.
+
+**Correctif.** `useSharedSessionSync` lit le rôle au moment de l'abonnement
+(`useSharedSessionStore.getState()` dans le corps de l'effet). `setShared` pose `isOwner` avec
+`sessionId`, qui figure déjà dans les dépendances de l'effet : une nouvelle session réabonne et
+relit le rôle. Tests ajoutés dans `useSharedSessionSync.test.tsx` : rôle lu à l'abonnement,
+suppression arrivée après `clearShared()`, rôle de la dernière souscription après réabonnement.
+Doc corrigée : le chemin propriétaire est prêt, mais aucun écran ne termine la session (TODO,
+« Bouton “Terminer la session” », ⚠️ À SPÉCIFIER).
+
+**Règle proposée.** Un hook qui réagit à un événement distant provoqué par un autre hook se teste
+avec ce hook réel, dans l'ordre réel : monter `useSharedSessionSync` avec le vrai
+`useCreateSessionFlow`, appeler `reset()`, puis déclencher l'événement null de façon asynchrone
+(dans le mock de `deleteSharedSession`, après un `await`). Ce test existe : « owner: reset() of the
+creation flow followed by an async removal neither resets nor calls back ». Il n'a pas été
+rejoué contre l'ancienne lecture du rôle dans cette passe de doc ; par construction, il attend
+`resetSession` appelé une seule fois et aucun appel à `onEndedRemotely`, ce que l'ancien code
+violait.
+
+**Piste du reviewer (à évaluer par Cédric).** Un capteur qui signale les méthodes exposées par un
+hook qu'aucun écran ne consomme (ici `useCreateSessionFlow.reset`, appelée seulement par les
+tests). Une telle méthode révèle un chemin documenté mais inatteignable : la doc et les tests le
+décrivent, l'utilisateur ne peut pas le provoquer, et le plan de test sur appareil (T9) ne peut
+pas l'exercer. Limites à trancher : les hooks consommés par d'autres hooks, les méthodes gardées
+volontairement pour une feature à venir (liste d'exceptions justifiées).
+
+## J-071 — Tests « sans avertissement après démontage » qui ne peuvent pas échouer sous React 19
+
+**Date** : 2026-11-30 · **Statut** : RÉSOLU pour l'occurrence (`fix/finitions-f5`) ; la piste de
+capteur reste à évaluer par Cédric
+
+**Observé.** Défaut trouvé par le reviewer et non par le harness : `npm run check` était vert,
+couverture comprise. Trois tests du nouveau hook `useJoinEligibility` et de `JoinSessionScreen`
+prétendaient vérifier la garde « pas de mise à jour d'état après démontage ou désactivation »
+(`if (!current) return;`), mais aucun n'échouait si l'on supprimait la garde :
+
+- « drops a late failure without warning » (`useJoinEligibility.test.tsx`) et « drops a late
+  answer without warning when the screen is unmounted » (`JoinSessionScreen.test.tsx`) n'avaient
+  qu'une assertion, `expect(errorSpy).not.toHaveBeenCalled()` sur un espion de `console.error` ;
+- « goes back to idle and ignores the pending answer when disabled mid-check » vérifiait `idle`,
+  que le hook renvoie dès qu'il est désactivé, garde ou pas.
+
+**Cause.** React 18 a supprimé l'avertissement « Can't perform a React state update on an
+unmounted component », et le projet est en React 19 : `console.error` n'est jamais appelé, que la
+garde soit là ou non. Le motif « démonter puis vérifier l'absence d'avertissement » date de React
+17 et reste répandu ; il couvre la branche pour la couverture sans rien garantir. Le troisième
+test observait une valeur dérivée de `enabled`, pas l'effet de la réponse tardive.
+
+**Correctif.** Chaque test observe désormais un effet que la garde empêche :
+
+- désactivation : l'ancienne réponse `closed` ne s'affiche pas après réactivation, le hook reste
+  `checking` jusqu'à la seconde lecture ;
+- réponse tardive après démontage : le log « Join eligibility checked » n'est pas émis, côté hook
+  et côté écran (ce dernier passe par le vrai `JoinSessionUseCase`, seul le service est mocké) ;
+- échec tardif après démontage : le `console.warn` « Eligibility check failed », déplacé derrière
+  la garde dans `useJoinEligibility.ts`, n'est pas émis.
+
+Des assertions positives vérifient que ces logs sont bien émis dans le cas nominal, pour qu'un
+libellé faux ne fasse pas passer les tests négatifs. Chaque garde a été retirée puis remise :
+sans la garde du succès, 4 tests échouent, dont les 3 ci-dessus ; sans celle de l'échec, le test
+« drops a late failure without warning » échoue.
+
+**Règle proposée.** Un test de garde (démontage, réponse périmée, désactivation) doit échouer quand
+on retire la garde : l'avoir vu échouer une fois fait partie de la preuve. Une assertion
+`not.toHaveBeenCalled()` sur `console.error` ne prouve rien sous React ≥ 18.
+
+**Piste du reviewer (à évaluer par Cédric).** Un capteur qui signale, dans un `*.test.ts(x)`, un
+`it` qui appelle `unmount()` et dont la seule assertion est `expect(<espion de console.error>)
+.not.toHaveBeenCalled()`. Le motif est purement syntaxique, donc peu sujet aux faux positifs ; le
+cas du troisième test (valeur dérivée) reste du ressort du reviewer.
+
+## J-072 — `publishLocation` refusé à chaque envoi : `onDisconnect` armé sur un nœud absent
+
+**Date** : 2026-12-03 · **Statut** : RÉSOLU côté client (`test/regles-rtdb-emulateur`) ; la règle
+proposée reste à appliquer par Cédric
+
+**Observé.** Défaut trouvé par la nouvelle suite `databaseRules.rules.test.ts` (ADR-018), au
+premier `npm run test:rules` lancé par Cédric : 44 cas sur 45, et le cas qui rejoue
+`publishLocation` refusé (`PERMISSION_DENIED`). Sept cas de diagnostic temporaires ont isolé
+l'étape : `onDisconnect().update({ isOnline: false, uid })` et
+`child('isOnline').onDisconnect().set(false)` sont refusés sur un nœud absent ; `onDisconnect().update({ uid })` seul,
+`onDisconnect().set({ isOnline: false, uid })` et l'écriture de la position sont acceptés ; une
+fois le nœud créé, tout passe. `publishLocation` armait l'écriture différée **avant** sa première
+écriture, et c'est la seule écriture du client qui crée le nœud du participant : chaque envoi
+échouait, propriétaire compris, depuis le déploiement des règles Anonymous Auth du 2026-12-03.
+`npm run check`, le reviewer et les tests de l'adapter étaient verts.
+
+**Cause.** Le serveur contrôle un `onDisconnect().update` dès qu'il est armé, **champ par champ**,
+contre les données en base, et non comme un nœud fusionné : sur un nœud absent, `isOnline` est vu
+sans `uid`, et `.write` (`newData.uid === auth.uid` pour un nœud neuf) le refuse, même si le merge
+porte `uid`. Le commentaire de l'adapter et le README des règles supposaient l'inverse (« sans
+`uid`, elle serait refusée » sous-entendait « avec `uid`, elle passe »). Les tests de l'adapter
+mockent `firebase/database` et ne vérifiaient que l'ordre des appels, dans le mauvais sens. La
+règle de J-066 (tester les séquences réelles sur l'émulateur) n'était pas encore outillée quand
+les règles Anonymous Auth ont été écrites et déployées.
+
+**Correctif.** Option retenue par Cédric : la position d'abord, puis `onDisconnect` armé sur le
+nœud existant (fenêtre connue : le serveur oublie l'armement une fois exécuté, donc après chaque
+(re)connexion, une coupure entre l'écriture et l'armement laisse le participant affiché en
+ligne jusqu'à l'envoi suivant, ou indéfiniment si l'app meurt entre les deux). Test unitaire de l'ordre inversé, cas « pas
+d'armement si l'écriture échoue », et deux cas sur l'émulateur : la séquence corrigée acceptée,
+l'armement sur un nœud neuf refusé avec ou sans `uid`. Les règles sont inchangées.
+
+**Course trouvée par la revue suivante, corrigée dans le même lot.** Le nouvel ordre ouvrait
+une course avec `leaveSession`, que `useRealtimeTracking.stop` appelle sans attendre un envoi
+en vol. Ordre possible côté serveur : la position, l'annulation (rien d'armé), l'armement
+(accepté, le nœud existe), la suppression. L'armement survivait au départ, et la coupure
+suivante recréait un nœud fantôme. Correctif retenu par Cédric : l'adapter garde les envois en
+vol par nœud, et `leaveSession` les attend (échecs compris) avant d'annuler. Trois tests
+unitaires (départ pendant un envoi réussi, pendant un envoi en échec, envoi d'un autre
+participant non attendu), dont les deux premiers échouent sans l'attente.
+
+**Règle proposée (à appliquer par Cédric).** Pas de `firebase deploy --only database` sans un
+`npm run test:rules` vert sur le même arbre, et tout changement d'un chemin RTDB écrit par un
+adapter s'accompagne du cas émulateur qui rejoue ses écritures dans l'ordre du code. Un
+changement d'ordre des écritures d'une méthode s'accompagne aussi d'un test de ses
+entrelacements avec les autres méthodes du même adapter qui écrivent le même chemin
+(ici `publishLocation` et `leaveSession`). Le capteur
+naturel est `test:rules` dans la CI, au retour de GitHub Actions (ADR-018, point 5) ; en
+attendant, le reviewer exige la sortie de `test:rules` quand le diff touche `database.rules.json`
+ou un adapter RTDB.

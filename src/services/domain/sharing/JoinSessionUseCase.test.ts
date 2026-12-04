@@ -1,21 +1,33 @@
 /**
  * @file JoinSessionUseCase.test.ts
- * @description Tests unitaires du use case JoinSessionUseCase (F5).
- *              Unit tests for the JoinSessionUseCase (F5).
+ * @description Unit tests for the JoinSessionUseCase (F5).
  *
- *              Couvre : succès (ajout membre + recalcul midpoint), expiré, not_found,
- *              closed, plein (code `full`), idempotence (membre déjà présent), pas de
- *              point de départ (propagé via le membre fourni), propagation d'erreur.
+ *              Covers: success (member added + midpoint recomputed), expired,
+ *              not_found, closed, full (`full` code), idempotence (member already
+ *              present), no start point (propagated through the provided member),
+ *              error propagation, and a session deleted while joining (re-read
+ *              returning `null` → best-effort `removeMember` for a new member,
+ *              then `not_found` without `updateMidpoint`).
  *
- *              ⚠️ Le use case appelle `fetchSharedSession` DEUX fois : avant l'ajout
- *              (validation) puis après (relecture du roster réel, anti « lost update »).
- *              Les mocks renvoient donc un roster À JOUR au 2ᵉ appel via
- *              `mockResolvedValueOnce` (1er = état initial, 2ᵉ = roster post-écriture).
+ *              [ADDED] ADR-017: a failed `updateMidpoint` triggers a third read; `null` → the same
+ *              cleanup and `not_found` (whatever the error code), a session that still exists or a
+ *              failing third read → the ORIGINAL `updateMidpoint` error is rethrown.
+ *
+ *              [ADDED] Eligibility check before the start point choice: `checkEligibility` reads
+ *              the session once, never writes through the port, returns each refusal code and
+ *              lets port errors propagate; a session that became ineligible between a successful
+ *              check and the join is still refused by `execute` with its own code.
+ *
+ *              ⚠️ The use case calls `fetchSharedSession` TWICE: before the add
+ *              (validation) then after (re-read of the real roster, anti "lost
+ *              update"). The mocks therefore return an UP-TO-DATE roster on the
+ *              2nd call via `mockResolvedValueOnce` (1st = initial state, 2nd =
+ *              post-write roster).
  *
  * @module services/domain/sharing/JoinSessionUseCase.test
  */
 
-// [ADDED] F5 — Tests unitaires JoinSessionUseCase
+// [ADDED] F5 — JoinSessionUseCase unit tests
 import { mock } from 'jest-mock-extended';
 import {
   SHARE_TTL_GUEST_MS,
@@ -58,9 +70,11 @@ describe('JoinSessionUseCase', () => {
   beforeEach(() => {
     jest.spyOn(console, 'log').mockImplementation();
     jest.spyOn(console, 'info').mockImplementation();
+    jest.spyOn(console, 'warn').mockImplementation();
     service = mock<ISessionShareService>();
     service.joinSharedSession.mockResolvedValue(undefined);
     service.updateMidpoint.mockResolvedValue(undefined);
+    service.removeMember.mockResolvedValue(undefined);
     calculateMidpoint = new CalculateMidpointUseCase();
     useCase = new JoinSessionUseCase(service, calculateMidpoint);
   });
@@ -73,7 +87,7 @@ describe('JoinSessionUseCase', () => {
   describe('success', () => {
     it('adds the new member then recomputes + persists the midpoint', async () => {
       const newMember = makeMember('b', 50.0, 4.0);
-      // 1er fetch (validation) : roster initial ; 2ᵉ fetch (relecture) : roster à jour.
+      // 1st fetch (validation): initial roster; 2nd fetch (re-read): up-to-date roster.
       service.fetchSharedSession
         .mockResolvedValueOnce(makeShared())
         .mockResolvedValueOnce(makeShared({ members: [makeMember('a', 48.0, 2.0), newMember] }));
@@ -90,9 +104,9 @@ describe('JoinSessionUseCase', () => {
     });
 
     it('recomputes the midpoint from the refreshed roster (anti lost-update)', async () => {
-      // Un join concurrent a ajouté 'c' entre notre validation et notre relecture :
-      // le midpoint doit refléter TOUS les membres présents au 2ᵉ fetch (a + b + c),
-      // pas l'instantané périmé (a) lu au 1er fetch.
+      // A concurrent join added 'c' between our validation and our re-read:
+      // the midpoint must reflect ALL the members present at the 2nd fetch
+      // (a + b + c), not the stale snapshot (a) read at the 1st fetch.
       const newMember = makeMember('b', 50.0, 4.0);
       service.fetchSharedSession.mockResolvedValueOnce(makeShared()).mockResolvedValueOnce(
         makeShared({
@@ -123,18 +137,6 @@ describe('JoinSessionUseCase', () => {
         expected.midpoint,
         expected.radius,
       );
-    });
-
-    it('falls back to the local recomposition when the refresh returns no roster', async () => {
-      // Filet : si la relecture renvoie null, le use case retombe sur
-      // existing.members + member sans planter la jointure.
-      const newMember = makeMember('b', 50.0, 4.0);
-      service.fetchSharedSession.mockResolvedValueOnce(makeShared()).mockResolvedValueOnce(null);
-
-      const result = await useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
-
-      expect(result.members.map((m) => m.memberId)).toEqual(['a', 'b']);
-      expect(service.updateMidpoint).toHaveBeenCalledTimes(1);
     });
 
     it('persists the same midpoint that was recomputed', async () => {
@@ -173,6 +175,249 @@ describe('JoinSessionUseCase', () => {
         expected.radius,
       );
       expect(result.meta.midpoint).toEqual(expected.midpoint);
+    });
+
+    it('returns the refreshed meta and members with the recomputed midpoint', async () => {
+      // The 2nd fetch differs from the 1st on purpose (other ownerType,
+      // createdAt and expiresAt, one more member): the result must be built
+      // from the re-read, not from the validation snapshot.
+      const newMember = makeMember('b', 50.0, 4.0);
+      const refreshed = makeShared({
+        meta: {
+          createdAt: NOW - 5000,
+          expiresAt: NOW + 2 * SHARE_TTL_GUEST_MS,
+          ownerType: 'account',
+          status: 'open',
+        },
+        members: [makeMember('a', 48.0, 2.0), newMember, makeMember('c', 46.0, 6.0)],
+      });
+      service.fetchSharedSession
+        .mockResolvedValueOnce(makeShared())
+        .mockResolvedValueOnce(refreshed);
+
+      const result = await useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+
+      const [, midpoint, radius] = service.updateMidpoint.mock.calls[0] ?? [];
+      expect(result).toEqual({
+        ...refreshed,
+        meta: { ...refreshed.meta, midpoint, midpointRadius: radius },
+      });
+    });
+  });
+
+  // ─── Session deleted while joining ────────────────────────
+  describe('session deleted while joining (re-read returns null)', () => {
+    it('removes the new member, throws not_found and does not update the midpoint', async () => {
+      const newMember = makeMember('b', 50.0, 4.0);
+      service.fetchSharedSession.mockResolvedValueOnce(makeShared()).mockResolvedValueOnce(null);
+
+      await expect(
+        useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+      ).rejects.toMatchObject({ code: 'not_found' });
+
+      expect(service.joinSharedSession).toHaveBeenCalledWith(SESSION_ID, newMember);
+      expect(service.removeMember).toHaveBeenCalledTimes(1);
+      expect(service.removeMember).toHaveBeenCalledWith(SESSION_ID, 'b');
+      expect(service.updateMidpoint).not.toHaveBeenCalled();
+    });
+
+    it('throws a SessionShareError instance', async () => {
+      service.fetchSharedSession.mockResolvedValueOnce(makeShared()).mockResolvedValueOnce(null);
+
+      await expect(
+        useCase.execute({ sessionId: SESSION_ID, member: makeMember('b'), now: NOW }),
+      ).rejects.toBeInstanceOf(SessionShareError);
+    });
+
+    it('does not remove an already-present member, but still throws not_found', async () => {
+      // The member was not written by this call: there is nothing of ours to remove.
+      service.fetchSharedSession
+        .mockResolvedValueOnce(
+          makeShared({ members: [makeMember('a', 48.0, 2.0), makeMember('b', 50.0, 4.0)] }),
+        )
+        .mockResolvedValueOnce(null);
+
+      await expect(
+        useCase.execute({ sessionId: SESSION_ID, member: makeMember('b', 50.0, 4.0), now: NOW }),
+      ).rejects.toMatchObject({ code: 'not_found' });
+
+      expect(service.joinSharedSession).not.toHaveBeenCalled();
+      expect(service.removeMember).not.toHaveBeenCalled();
+      expect(service.updateMidpoint).not.toHaveBeenCalled();
+    });
+
+    it('calls removeMember after the member write and the re-read', async () => {
+      service.fetchSharedSession.mockResolvedValueOnce(makeShared()).mockResolvedValueOnce(null);
+
+      await expect(
+        useCase.execute({ sessionId: SESSION_ID, member: makeMember('b'), now: NOW }),
+      ).rejects.toMatchObject({ code: 'not_found' });
+
+      const [joinOrder] = service.joinSharedSession.mock.invocationCallOrder;
+      const [, reReadOrder] = service.fetchSharedSession.mock.invocationCallOrder;
+      const [removeOrder] = service.removeMember.mock.invocationCallOrder;
+      expect(joinOrder).toBeLessThan(reReadOrder ?? 0);
+      expect(reReadOrder).toBeLessThan(removeOrder ?? 0);
+    });
+
+    it('awaits removeMember before rejecting with not_found', async () => {
+      // The removal is held pending: the use case must not settle until it resolves.
+      let releaseRemoval: () => void = () => undefined;
+      service.removeMember.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseRemoval = resolve;
+          }),
+      );
+      service.fetchSharedSession.mockResolvedValueOnce(makeShared()).mockResolvedValueOnce(null);
+      let settled = false;
+
+      const pending = useCase
+        .execute({ sessionId: SESSION_ID, member: makeMember('b'), now: NOW })
+        .finally(() => {
+          settled = true;
+        });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(service.removeMember).toHaveBeenCalledTimes(1);
+      expect(settled).toBe(false);
+
+      releaseRemoval();
+      await expect(pending).rejects.toMatchObject({ code: 'not_found' });
+      expect(settled).toBe(true);
+    });
+
+    it('never reaches updateMidpoint nor a third read (step 4 non-regression)', async () => {
+      service.fetchSharedSession.mockResolvedValueOnce(makeShared()).mockResolvedValueOnce(null);
+
+      await expect(
+        useCase.execute({ sessionId: SESSION_ID, member: makeMember('b'), now: NOW }),
+      ).rejects.toMatchObject({ code: 'not_found' });
+
+      expect(service.updateMidpoint).not.toHaveBeenCalled();
+      expect(service.fetchSharedSession).toHaveBeenCalledTimes(2);
+      expect(service.removeMember).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // ─── Session deleted between the re-read and updateMidpoint (ADR-017) ───
+  describe('updateMidpoint fails (session possibly deleted after the re-read)', () => {
+    const newMember = makeMember('b', 50.0, 4.0);
+    const rosterWithB = (): SharedSession =>
+      makeShared({ members: [makeMember('a', 48.0, 2.0), newMember] });
+
+    it('removes a new member, throws not_found and logs memberRemoved: true on a null re-read', async () => {
+      const updateError = new SessionShareError('Permission denied', 'permission_denied');
+      service.updateMidpoint.mockRejectedValueOnce(updateError);
+      service.fetchSharedSession
+        .mockResolvedValueOnce(makeShared())
+        .mockResolvedValueOnce(rosterWithB())
+        .mockResolvedValueOnce(null);
+
+      const outcome = useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+
+      await expect(outcome).rejects.toBeInstanceOf(SessionShareError);
+      await expect(outcome).rejects.toMatchObject({ code: 'not_found' });
+      await expect(outcome).rejects.not.toBe(updateError);
+      expect(service.updateMidpoint).toHaveBeenCalledTimes(1);
+      expect(service.fetchSharedSession).toHaveBeenCalledTimes(3);
+      expect(service.removeMember).toHaveBeenCalledTimes(1);
+      expect(service.removeMember).toHaveBeenCalledWith(SESSION_ID, 'b');
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('memberRemoved: true'));
+      // The removal follows the failed midpoint write and the third read.
+      const [updateOrder] = service.updateMidpoint.mock.invocationCallOrder;
+      const [, , thirdReadOrder] = service.fetchSharedSession.mock.invocationCallOrder;
+      const [removeOrder] = service.removeMember.mock.invocationCallOrder;
+      expect(updateOrder).toBeLessThan(thirdReadOrder ?? 0);
+      expect(thirdReadOrder).toBeLessThan(removeOrder ?? 0);
+    });
+
+    it('does not remove an already-present member, throws not_found and logs memberRemoved: false', async () => {
+      service.updateMidpoint.mockRejectedValueOnce(
+        new SessionShareError('Permission denied', 'permission_denied'),
+      );
+      service.fetchSharedSession
+        .mockResolvedValueOnce(rosterWithB())
+        .mockResolvedValueOnce(rosterWithB())
+        .mockResolvedValueOnce(null);
+
+      await expect(
+        useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+      ).rejects.toMatchObject({ code: 'not_found' });
+
+      expect(service.joinSharedSession).not.toHaveBeenCalled();
+      expect(service.updateMidpoint).toHaveBeenCalledTimes(1);
+      expect(service.removeMember).not.toHaveBeenCalled();
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('memberRemoved: false'));
+    });
+
+    it('rethrows the same updateMidpoint error when the session still exists', async () => {
+      const updateError = new SessionShareError('Permission denied', 'permission_denied');
+      service.updateMidpoint.mockRejectedValueOnce(updateError);
+      service.fetchSharedSession
+        .mockResolvedValueOnce(makeShared())
+        .mockResolvedValueOnce(rosterWithB())
+        .mockResolvedValueOnce(rosterWithB());
+
+      await expect(
+        useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+      ).rejects.toBe(updateError);
+
+      expect(service.fetchSharedSession).toHaveBeenCalledTimes(3);
+      expect(service.removeMember).not.toHaveBeenCalled();
+      expect(console.warn).not.toHaveBeenCalled();
+    });
+
+    it('rethrows the updateMidpoint error, not the re-read error, when the re-read fails', async () => {
+      const updateError = new SessionShareError('Permission denied', 'permission_denied');
+      const rereadError = new SessionShareError('Offline', 'network');
+      service.updateMidpoint.mockRejectedValueOnce(updateError);
+      service.fetchSharedSession
+        .mockResolvedValueOnce(makeShared())
+        .mockResolvedValueOnce(rosterWithB())
+        .mockRejectedValueOnce(rereadError);
+
+      const outcome = useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+
+      await expect(outcome).rejects.toBe(updateError);
+      await expect(outcome).rejects.not.toBe(rereadError);
+      expect(service.fetchSharedSession).toHaveBeenCalledTimes(3);
+      expect(service.removeMember).not.toHaveBeenCalled();
+    });
+
+    describe.each<[string, () => Error]>([
+      ['permission_denied', () => new SessionShareError('Permission denied', 'permission_denied')],
+      ['network', () => new SessionShareError('Offline', 'network')],
+      ['a raw Error', () => new Error('raw failure')],
+    ])('whatever the error (%s)', (_label, makeError) => {
+      it('cleans up and throws not_found on a null re-read', async () => {
+        service.updateMidpoint.mockRejectedValueOnce(makeError());
+        service.fetchSharedSession
+          .mockResolvedValueOnce(makeShared())
+          .mockResolvedValueOnce(rosterWithB())
+          .mockResolvedValueOnce(null);
+
+        await expect(
+          useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+        ).rejects.toMatchObject({ code: 'not_found' });
+
+        expect(service.removeMember).toHaveBeenCalledWith(SESSION_ID, 'b');
+      });
+
+      it('rethrows the same error when the session still exists', async () => {
+        const updateError = makeError();
+        service.updateMidpoint.mockRejectedValueOnce(updateError);
+        service.fetchSharedSession
+          .mockResolvedValueOnce(makeShared())
+          .mockResolvedValueOnce(rosterWithB())
+          .mockResolvedValueOnce(rosterWithB());
+
+        await expect(
+          useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+        ).rejects.toBe(updateError);
+
+        expect(service.removeMember).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -253,7 +498,7 @@ describe('JoinSessionUseCase', () => {
         }),
       );
 
-      // [MINEUR 6] Code typé `full` désormais (était `unknown`) → message i18n dédié.
+      // [MINEUR 6] Typed `full` code now (was `unknown`) → dedicated i18n message.
       await expect(
         useCase.execute({ sessionId: SESSION_ID, member: makeMember('f'), now: NOW }),
       ).rejects.toMatchObject({ code: 'full' });
@@ -266,6 +511,23 @@ describe('JoinSessionUseCase', () => {
       await expect(
         useCase.execute({ sessionId: SESSION_ID, member: makeMember('b'), now: NOW }),
       ).rejects.toMatchObject({ code: 'network' });
+    });
+
+    it('propagates a typed error from the re-read without removing the member', async () => {
+      // A failing re-read (network) is not a deleted session: the session
+      // exists, there is no orphan, so the port error propagates unchanged.
+      const readError = new SessionShareError('net', 'network');
+      service.fetchSharedSession
+        .mockResolvedValueOnce(makeShared())
+        .mockRejectedValueOnce(readError);
+
+      await expect(
+        useCase.execute({ sessionId: SESSION_ID, member: makeMember('b'), now: NOW }),
+      ).rejects.toBe(readError);
+
+      expect(service.joinSharedSession).toHaveBeenCalledTimes(1);
+      expect(service.removeMember).not.toHaveBeenCalled();
+      expect(service.updateMidpoint).not.toHaveBeenCalled();
     });
   });
 
@@ -308,6 +570,187 @@ describe('JoinSessionUseCase', () => {
 
       expect(service.joinSharedSession).not.toHaveBeenCalled();
       expect(result.members).toHaveLength(5);
+    });
+  });
+
+  // ─── [ADDED] checkEligibility (read-only check before the choice) ─
+  describe('checkEligibility', () => {
+    /** Asserts that the check wrote nothing through the port. */
+    const expectNoWrite = (): void => {
+      expect(service.createSharedSession).not.toHaveBeenCalled();
+      expect(service.joinSharedSession).not.toHaveBeenCalled();
+      expect(service.updateMidpoint).not.toHaveBeenCalled();
+      expect(service.removeMember).not.toHaveBeenCalled();
+      expect(service.deleteSharedSession).not.toHaveBeenCalled();
+    };
+
+    const fullSession = (): SharedSession =>
+      makeShared({
+        members: [
+          makeMember('a'),
+          makeMember('b'),
+          makeMember('c'),
+          makeMember('d'),
+          makeMember('e'),
+        ],
+      });
+
+    const metaWith = (overrides: Partial<SharedSession['meta']>): SharedSession =>
+      makeShared({
+        meta: {
+          createdAt: NOW - 1000,
+          expiresAt: NOW + SHARE_TTL_GUEST_MS,
+          ownerType: 'guest',
+          status: 'open',
+          ...overrides,
+        },
+      });
+
+    it('returns eligible for an open session with room left, reading it once', async () => {
+      const session = makeShared();
+      service.fetchSharedSession.mockResolvedValue(session);
+
+      const result = await useCase.checkEligibility({
+        sessionId: SESSION_ID,
+        memberId: 'b',
+        now: NOW,
+      });
+
+      expect(result).toEqual({ eligible: true, session, alreadyMember: false });
+      expect(service.fetchSharedSession).toHaveBeenCalledTimes(1);
+      expect(service.fetchSharedSession).toHaveBeenCalledWith(SESSION_ID);
+      expectNoWrite();
+    });
+
+    it('returns not_found for a missing session without writing anything', async () => {
+      service.fetchSharedSession.mockResolvedValue(null);
+
+      const result = await useCase.checkEligibility({ sessionId: SESSION_ID, now: NOW });
+
+      expect(result).toEqual({ eligible: false, code: 'not_found' });
+      expectNoWrite();
+    });
+
+    it('returns expired at the expiration boundary without writing anything', async () => {
+      service.fetchSharedSession.mockResolvedValue(metaWith({ expiresAt: NOW }));
+
+      const result = await useCase.checkEligibility({ sessionId: SESSION_ID, now: NOW });
+
+      expect(result).toEqual({ eligible: false, code: 'expired' });
+      expectNoWrite();
+    });
+
+    it('returns closed for a closed session without writing anything', async () => {
+      service.fetchSharedSession.mockResolvedValue(metaWith({ status: 'closed' }));
+
+      const result = await useCase.checkEligibility({ sessionId: SESSION_ID, now: NOW });
+
+      expect(result).toEqual({ eligible: false, code: 'closed' });
+      expectNoWrite();
+    });
+
+    it('returns full for a new member of a full session without writing anything', async () => {
+      service.fetchSharedSession.mockResolvedValue(fullSession());
+
+      const result = await useCase.checkEligibility({
+        sessionId: SESSION_ID,
+        memberId: 'f',
+        now: NOW,
+      });
+
+      expect(result).toEqual({ eligible: false, code: 'full' });
+      expectNoWrite();
+    });
+
+    it('does not refuse a member already present in a full session', async () => {
+      service.fetchSharedSession.mockResolvedValue(fullSession());
+
+      const result = await useCase.checkEligibility({
+        sessionId: SESSION_ID,
+        memberId: 'e',
+        now: NOW,
+      });
+
+      expect(result).toMatchObject({ eligible: true, alreadyMember: true });
+      expectNoWrite();
+    });
+
+    it('refuses a full session as full when no memberId is known', async () => {
+      service.fetchSharedSession.mockResolvedValue(fullSession());
+
+      const result = await useCase.checkEligibility({ sessionId: SESSION_ID, now: NOW });
+
+      expect(result).toEqual({ eligible: false, code: 'full' });
+    });
+
+    it('propagates a typed port error unchanged, without writing anything', async () => {
+      const readError = new SessionShareError('net', 'network');
+      service.fetchSharedSession.mockRejectedValue(readError);
+
+      await expect(
+        useCase.checkEligibility({ sessionId: SESSION_ID, memberId: 'b', now: NOW }),
+      ).rejects.toBe(readError);
+      expectNoWrite();
+    });
+
+    it('propagates an untyped port error unchanged', async () => {
+      const unexpected = new Error('boom');
+      service.fetchSharedSession.mockRejectedValue(unexpected);
+
+      await expect(useCase.checkEligibility({ sessionId: SESSION_ID, now: NOW })).rejects.toBe(
+        unexpected,
+      );
+    });
+
+    it('falls back to Date.now() when now is not provided', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(NOW);
+      service.fetchSharedSession.mockResolvedValue(metaWith({ expiresAt: NOW }));
+
+      const result = await useCase.checkEligibility({ sessionId: SESSION_ID });
+
+      expect(result).toEqual({ eligible: false, code: 'expired' });
+    });
+
+    // ─── Session changed between the check and the join (condition 8) ─
+    describe('session became ineligible after a successful check', () => {
+      it.each<[string, () => SharedSession | null]>([
+        ['not_found', () => null],
+        ['expired', () => metaWith({ expiresAt: NOW })],
+        ['closed', () => metaWith({ status: 'closed' })],
+        ['full', fullSession],
+      ])('join is still refused with %s', async (code, laterState) => {
+        const newMember = makeMember('f');
+        // 1st read (check): eligible; 2nd read (join): the session changed meanwhile.
+        service.fetchSharedSession
+          .mockResolvedValueOnce(makeShared())
+          .mockResolvedValueOnce(laterState());
+
+        const check = await useCase.checkEligibility({
+          sessionId: SESSION_ID,
+          memberId: newMember.memberId,
+          now: NOW,
+        });
+        expect(check.eligible).toBe(true);
+
+        await expect(
+          useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+        ).rejects.toMatchObject({ code });
+        expect(service.joinSharedSession).not.toHaveBeenCalled();
+        expect(service.updateMidpoint).not.toHaveBeenCalled();
+      });
+
+      it('join is refused as expired when the clock passes the expiration after the check', async () => {
+        // Same stored session, but the join happens once its expiration is reached.
+        service.fetchSharedSession.mockResolvedValue(metaWith({ expiresAt: NOW + 1 }));
+
+        const check = await useCase.checkEligibility({ sessionId: SESSION_ID, now: NOW });
+        expect(check.eligible).toBe(true);
+
+        await expect(
+          useCase.execute({ sessionId: SESSION_ID, member: makeMember('f'), now: NOW + 1 }),
+        ).rejects.toMatchObject({ code: 'expired' });
+        expect(service.joinSharedSession).not.toHaveBeenCalled();
+      });
     });
   });
 

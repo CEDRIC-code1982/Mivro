@@ -1,14 +1,14 @@
 /**
  * @file useCreateSessionFlow.test.tsx
- * @description Tests unitaires du hook useCreateSessionFlow.
- *              Unit tests for the useCreateSessionFlow hook.
+ * @description Unit tests for the useCreateSessionFlow hook.
  *
  * @module features/Session/hooks/useCreateSessionFlow.test
  */
 
-// [ADDED] Tests unitaires useCreateSessionFlow
+// [ADDED] useCreateSessionFlow unit tests
 
 import { renderHook, act, waitFor } from '@testing-library/react-native';
+import i18n from 'i18next';
 import type { GeocodeResult } from '@entities/GeocodeResult';
 import type { Location } from '@entities/Location';
 import type { User } from '@entities/User';
@@ -27,7 +27,7 @@ jest.mock('uuid', () => ({
   },
 }));
 
-// ─── Mock auth (F7 passe 2 — avatarId du user courant) ──────
+// ─── Mock auth (F7 pass 2 — avatarId of the current user) ───
 let mockUser: User | null = null;
 
 jest.mock('@features/Profile/hooks/useAuth', () => ({
@@ -36,7 +36,7 @@ jest.mock('@features/Profile/hooks/useAuth', () => ({
 
 // ─── Mock DI container ──────────────────────────────────────
 const mockGetCurrentLocationExecute = jest.fn();
-const mockDeleteSharedSession = jest.fn(); // [ADDED] F5 — suppression RGPD du nœud partagé
+const mockDeleteSharedSession = jest.fn(); // [ADDED] F5 — GDPR deletion of the shared node
 
 jest.mock('@services/serviceContainer', () => ({
   getContainer: jest.fn(() => ({
@@ -53,7 +53,7 @@ const fakeLocation: Location = {
   formattedAddress: '1 Rue de Rivoli, Paris, France',
 };
 
-// [FIXED P1] Le use case renvoie désormais { location, addressResolved }
+// [FIXED P1] The use case now returns { location, addressResolved }
 const fakeGpsResult = { location: fakeLocation, addressResolved: true };
 
 const fakeGeocodeResult: GeocodeResult = {
@@ -66,7 +66,7 @@ const fakeGeocodeResult: GeocodeResult = {
 
 const resetStores = (): void => {
   useSessionStore.setState({ session: null });
-  // [ADDED] F5 — réinitialise l'état du store de session partagée.
+  // [ADDED] F5 — resets the state of the shared session store.
   useSharedSessionStore.setState({
     isShared: false,
     isOwner: false,
@@ -90,7 +90,7 @@ describe('useCreateSessionFlow', () => {
     mockDeleteSharedSession.mockResolvedValue(undefined);
   });
 
-  // ─── Initialisation ─────────────────────────────────────
+  // ─── Initialization ─────────────────────────────────────
   describe('initialization', () => {
     it('creates a session automatically when none exists', () => {
       renderHook(() => useCreateSessionFlow());
@@ -167,7 +167,7 @@ describe('useCreateSessionFlow', () => {
       const { result } = renderHook(() => useCreateSessionFlow());
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
 
-      // Ajouter 5 participants
+      // Add 5 participants
       act(() => {
         for (let i = 0; i < 5; i++) {
           result.current.addByGeocode(fakeGeocodeResult, `P${String(i + 1)}`);
@@ -177,7 +177,7 @@ describe('useCreateSessionFlow', () => {
       expect(result.current.participantsCount).toBe(5);
       expect(result.current.isFull).toBe(true);
 
-      // Le 6ème est refusé
+      // The 6th one is refused
       act(() => {
         result.current.addByGeocode(fakeGeocodeResult, 'P6');
       });
@@ -231,7 +231,29 @@ describe('useCreateSessionFlow', () => {
       expect(result.current.participants[0]?.displayName).toBe('Cédric');
     });
 
-    // [FIXED P1] Adresse non résolue (hors ligne) → notice non-bloquante, point ajouté
+    it('reverse-geocodes in the current i18n language (en)', async () => {
+      await i18n.init({
+        lng: 'en',
+        fallbackLng: 'fr',
+        ns: ['common'],
+        resources: { fr: { common: { hello: 'Bonjour' } }, en: { common: { hello: 'Hello' } } },
+      });
+      mockGetCurrentLocationExecute.mockResolvedValueOnce(fakeGpsResult);
+      const { result } = renderHook(() => useCreateSessionFlow());
+
+      try {
+        await act(async () => {
+          await result.current.addByGps();
+        });
+
+        expect(mockGetCurrentLocationExecute).toHaveBeenCalledWith({ language: 'en' });
+        expect(result.current.participantsCount).toBe(1);
+      } finally {
+        await i18n.changeLanguage('fr');
+      }
+    });
+
+    // [FIXED P1] Address not resolved (offline) → non-blocking notice, point added
     it('sets a non-blocking notice when the address could not be resolved', async () => {
       mockGetCurrentLocationExecute.mockResolvedValueOnce({
         location: fakeLocation,
@@ -270,16 +292,16 @@ describe('useCreateSessionFlow', () => {
 
       const { result } = renderHook(() => useCreateSessionFlow());
 
-      // Lancer l'ajout GPS (sans await)
+      // Start the GPS add (without await)
       let gpsPromise: Promise<void>;
       act(() => {
         gpsPromise = result.current.addByGps();
       });
 
-      // isAddingByGps devrait être true pendant l'appel
+      // isAddingByGps should be true during the call
       expect(result.current.isAddingByGps).toBe(true);
 
-      // Résoudre le GPS
+      // Resolve the GPS
       await act(async () => {
         resolveGps?.(fakeGpsResult);
         await gpsPromise;
@@ -395,13 +417,13 @@ describe('useCreateSessionFlow', () => {
 
       const { result } = renderHook(() => useCreateSessionFlow());
 
-      // Première tentative : erreur
+      // First attempt: error
       await act(async () => {
         await result.current.addByGps();
       });
       expect(result.current.gpsError).not.toBeNull();
 
-      // Deuxième tentative : succès
+      // Second attempt: success
       await act(async () => {
         await result.current.addByGps();
       });
@@ -409,7 +431,7 @@ describe('useCreateSessionFlow', () => {
       errorSpy.mockRestore();
     });
 
-    // ─── F7 passe 2 — avatarId du user courant porté sur le participant GPS ──
+    // ─── F7 pass 2 — avatarId of the current user carried by the GPS participant ──
     it('carries the current user avatarId onto the GPS participant', async () => {
       mockUser = {
         type: 'guest',
@@ -460,7 +482,7 @@ describe('useCreateSessionFlow', () => {
     it('sets session_full error when session is full', async () => {
       const { result } = renderHook(() => useCreateSessionFlow());
 
-      // Remplir la session
+      // Fill the session
       act(() => {
         for (let i = 0; i < 5; i++) {
           result.current.addByGeocode(fakeGeocodeResult, `P${String(i + 1)}`);
@@ -624,10 +646,10 @@ describe('useCreateSessionFlow', () => {
       errorSpy.mockRestore();
     });
 
-    // ─── F5 — purge RGPD de la session partagée au reset ──────
+    // ─── F5 — GDPR purge of the shared session on reset ───────
     describe('shared session (GDPR)', () => {
       it('deletes the shared node AND clears shared state when the OWNER resets', async () => {
-        // Owner d'une session partagée → suppression backend + purge locale.
+        // Owner of a shared session → backend deletion + local purge.
         useSharedSessionStore.setState({
           isShared: true,
           isOwner: true,
@@ -647,7 +669,7 @@ describe('useCreateSessionFlow', () => {
       });
 
       it('clears shared state WITHOUT deleting when a non-owner (joiner) resets', () => {
-        // Simple membre (join) → quitte le mode partagé sans supprimer pour les autres.
+        // Plain member (join) → leaves shared mode without deleting it for the others.
         useSharedSessionStore.setState({
           isShared: true,
           isOwner: false,
@@ -664,7 +686,7 @@ describe('useCreateSessionFlow', () => {
       });
 
       it('does neither delete nor clear when the session is not shared', () => {
-        // Aucun mode partagé actif → reset purement local.
+        // No active shared mode → purely local reset.
         const { result } = renderHook(() => useCreateSessionFlow());
 
         act(() => {
@@ -689,7 +711,7 @@ describe('useCreateSessionFlow', () => {
           result.current.reset();
         });
 
-        // L'échec backend ne bloque pas la purge locale (RGPD best-effort).
+        // The backend failure does not block the local purge (GDPR best-effort).
         await waitFor(() => {
           expect(useSharedSessionStore.getState().isShared).toBe(false);
         });

@@ -1,15 +1,15 @@
 /**
  * @file SharedSession.test.ts
- * @description Tests unitaires de l'entité SharedSession (F5).
- *              Unit tests for the SharedSession entity (F5).
+ * @description Unit tests for the SharedSession entity (F5).
  *
- *              Couvre : validation Zod (meta + members), computeExpiresAt
- *              (guest +24h / account +7j), buildShareLink, round-trip meta+members.
+ *              Covers: Zod validation (meta + members, [ADDED] optional `uid` / `ownerUid`),
+ *              computeExpiresAt (guest +24h / account +7d), buildShareLink, meta+members
+ *              round-trip.
  *
  * @module entities/SharedSession.test
  */
 
-// [ADDED] F5 — Tests unitaires entité SharedSession
+// [ADDED] F5 — SharedSession entity unit tests
 import {
   SHARE_TTL_ACCOUNT_MS,
   SHARE_TTL_GUEST_MS,
@@ -96,6 +96,25 @@ describe('SharedSession entity', () => {
       });
       expect(result.success).toBe(false);
     });
+
+    // [ADDED] Anonymous Auth — uid is optional on read, never empty
+    it('accepts a member with a uid and keeps it', () => {
+      const result = SharedSessionMemberSchema.safeParse({ ...validMember, uid: 'member-uid' });
+      expect(result.success).toBe(true);
+      expect(result.data?.uid).toBe('member-uid');
+    });
+
+    it('accepts a member without uid', () => {
+      expect(SharedSessionMemberSchema.safeParse(validMember).data?.uid).toBeUndefined();
+    });
+
+    it.each<[string, unknown]>([
+      ['an empty string', ''],
+      ['a number', 42],
+      ['null', null],
+    ])('rejects a uid that is %s', (_label, uid) => {
+      expect(SharedSessionMemberSchema.safeParse({ ...validMember, uid }).success).toBe(false);
+    });
   });
 
   // ─── SharedSessionMetaSchema ──────────────────────────────
@@ -136,6 +155,25 @@ describe('SharedSession entity', () => {
     it('rejects a non-positive midpointRadius', () => {
       const result = SharedSessionMetaSchema.safeParse({ ...validMeta, midpointRadius: 0 });
       expect(result.success).toBe(false);
+    });
+
+    // [ADDED] Anonymous Auth — ownerUid is optional on read, never empty
+    it('accepts meta with an ownerUid and keeps it', () => {
+      const result = SharedSessionMetaSchema.safeParse({ ...validMeta, ownerUid: 'owner-uid' });
+      expect(result.success).toBe(true);
+      expect(result.data?.ownerUid).toBe('owner-uid');
+    });
+
+    it('accepts meta without ownerUid', () => {
+      expect(SharedSessionMetaSchema.safeParse(validMeta).data?.ownerUid).toBeUndefined();
+    });
+
+    it.each<[string, unknown]>([
+      ['an empty string', ''],
+      ['a number', 42],
+      ['null', null],
+    ])('rejects an ownerUid that is %s', (_label, ownerUid) => {
+      expect(SharedSessionMetaSchema.safeParse({ ...validMeta, ownerUid }).success).toBe(false);
     });
   });
 
