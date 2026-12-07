@@ -1,125 +1,144 @@
 /**
  * @file useSharedSessionStore.ts
- * @description Store Zustand de la session PARTAGÉE synchronisée Firebase (F5).
- *              Zustand store of the Firebase-synchronized SHARED session (F5).
+ * @description Zustand store of the Firebase-synchronized SHARED session (F5).
  *
- *              Distinct de `useSessionStore` (session locale de calcul) et de
- *              `useRealtimeStore` (positions live F4). Porte l'état du mode
- *              « partagé » : drapeau `isShared`, sessionId partagé, meta et
- *              roster de membres synchronisés depuis Firebase.
  *              Distinct from `useSessionStore` (local computation session) and
  *              `useRealtimeStore` (F4 live positions). Holds the « shared » mode
  *              state: `isShared` flag, shared sessionId, meta and members roster
  *              synced from Firebase.
  *
- *              ⚠️ NON PERSISTÉ volontairement (RGPD) : la session partagée
- *              expire (24h/7j) et n'est jamais conservée localement au-delà du
- *              cycle de vie de l'app. Tout est en mémoire.
- *              ⚠️ NOT persisted (GDPR): the shared session expires and is never
- *              kept locally beyond the app lifecycle. Everything is in memory.
+ *              ⚠️ Deliberately NOT persisted (GDPR): the shared session expires
+ *              (24h/7d) and is never kept locally beyond the app lifecycle.
+ *              Everything is in memory.
  *
- *              Le store ne fait QUE de l'état : l'orchestration (create/join/
- *              subscribe via les use cases + container DI) vit côté hooks/écrans.
- *              Il n'importe ni firebase ni le port.
- *              State-only store: orchestration lives in hooks/screens. It imports
- *              neither firebase nor the port.
+ *              State-only store: the orchestration (create/join/subscribe through
+ *              the use cases + DI container) lives in hooks/screens. It imports
+ *              neither firebase nor the port, only the `EndSessionErrorCode` type
+ *              declared next to it.
  *
- *              ⚠️ Zustand v5 : ne PAS exposer de sélecteur renvoyant une nouvelle
- *              référence (Object.values, .map…). Sélectionner les références
- *              stables (`members` est un tableau remplacé en bloc) et dériver via
- *              `useMemo`/`useShallow` côté composant.
+ *              ⚠️ Zustand v5: do NOT expose a selector returning a new reference
+ *              (Object.values, .map…). Select stable references (`members` is an
+ *              array replaced wholesale) and derive with `useMemo`/`useShallow` in
+ *              the component.
  *
  * @module state/useSharedSessionStore
  */
 
-// [ADDED] F5 — Store Zustand session partagée (NON persisté, RGPD)
+// [ADDED] F5 — Shared session Zustand store (NOT persisted, GDPR)
 import { create } from 'zustand';
 import type { SharedSessionMember, SharedSessionMeta } from '@entities/SharedSession';
+import type { EndSessionErrorCode } from '@services/domain/sharing/ISessionShareService';
 
 /**
- * Statut de la session partagée.
  * Shared session status.
  *
- * - `idle` : aucune session partagée active / no active shared session
- * - `creating` : publication en cours / publishing in progress
- * - `joining` : jointure en cours / joining in progress
- * - `synced` : synchronisée (abonnement actif) / synced (subscription active)
- * - `error` : erreur (voir errorCode) / error (see errorCode)
+ * - `idle`: no active shared session
+ * - `creating`: publishing in progress
+ * - `joining`: joining in progress
+ * - `synced`: synced (subscription active)
+ * - `error`: error (see errorCode)
  */
 export type SharedSessionStatus = 'idle' | 'creating' | 'joining' | 'synced' | 'error';
 
 /**
- * État du store de session partagée.
  * Shared session store state.
  */
 interface SharedSessionState {
-  /** true si la session courante est partagée (mode collaboratif) / shared mode flag */
+  /** true if the current session is shared (collaborative mode) */
   isShared: boolean;
   /**
-   * true si l'appareil courant est le PROPRIÉTAIRE (a publié la session via
-   * `share()`), false s'il l'a seulement REJOINTE via un lien. Pilote la
-   * suppression RGPD : seul le propriétaire supprime le nœud partagé à la fin.
-   * true if the current device OWNS the session (published via `share()`),
-   * false if it merely JOINED via a link. Drives GDPR deletion: only the owner
-   * removes the shared node at the end.
+   * true if the current device OWNS the session (published it through
+   * `share()`), false if it merely JOINED it through a link. Drives GDPR
+   * deletion: only the owner removes the shared node at the end.
    */
   isOwner: boolean;
-  /** Identifiant de la session partagée ou null / Shared session id or null */
+  /** Shared session id or null */
   sessionId: string | null;
-  /** Lien profond de partage ou null / Share deep link or null */
+  /** Share deep link or null */
   link: string | null;
-  /** Méta-données synchronisées ou null / Synced metadata or null */
+  /** Synced metadata or null */
   meta: SharedSessionMeta | null;
-  /** Roster des membres (tableau remplacé en bloc) / Members roster (replaced wholesale) */
+  /** Members roster (replaced wholesale) */
   members: readonly SharedSessionMember[];
-  /** Statut courant / Current status */
+  /** Current status */
   status: SharedSessionStatus;
-  /** Code d'erreur i18n de la dernière erreur, ou null / i18n error code or null */
+  /** i18n error code of the last error, or null */
   errorCode: string | null;
+  /**
+   * [ADDED] true while the owner is ending the session (remote deletion in
+   * progress, see `useSessionShare.endSession`). With RTDB latency compensation,
+   * `remove()` fires a LOCAL null event before the server answers:
+   * `useSharedSessionSync` reads this flag when that event arrives and ignores it
+   * on the owner's device, so a refused deletion leaves the shared state and the
+   * subscription intact. A boolean apart from `status` on purpose: `status` is
+   * overwritten by `setStatus`/`syncFromRemote` (any remote update sets
+   * `synced`), which would silently drop an "ending" status mid-deletion.
+   */
+  isEnding: boolean;
+  /**
+   * [ADDED] i18n error code of the last failed `endSession` (namespace share.end.errors.*), or
+   * null. Lives here, next to `isEnding`, rather than in the hook's local state: the shared id is
+   * the id of the local session, so a session purged on expiry then shared again comes back under
+   * the same id, and an error keyed on that id would resurface. Cleared by `clearShared` (session
+   * gone) and by `setShared` (new share or join). Deliberately left untouched by
+   * `syncFromRemote`/`setStatus`: after a refused deletion, the restored data reaches the store
+   * through `syncFromRemote`, and the error must stay displayed so the owner can try again.
+   */
+  endErrorCode: EndSessionErrorCode | null;
 }
 
 /**
- * Actions du store de session partagée.
  * Shared session store actions.
  */
 interface SharedSessionActions {
   /**
-   * Marque la session courante comme partagée (après create OU join).
-   * Marks the current session as shared (after create OR join).
+   * Marks the current session as shared (after create OR join). [MODIFIED] Also clears
+   * `endErrorCode`: an end failure never outlives the share it was raised for.
    *
-   * @param sessionId - Identifiant de la session partagée / Shared session id
-   * @param link - Lien profond de partage / Share deep link
-   * @param isOwner - true si propriétaire (create), false si simple membre (join).
-   *                  Défaut false. / true if owner (create), false if joiner.
+   * @param sessionId - Shared session id
+   * @param link - Share deep link
+   * @param isOwner - true if owner (create), false if mere member (join).
+   *                  Defaults to false.
    */
   setShared: (sessionId: string, link: string, isOwner?: boolean) => void;
   /**
-   * Définit le statut courant (+ code d'erreur si status='error').
    * Sets the current status (+ error code if status='error').
    *
-   * @param status - Nouveau statut / New status
-   * @param errorCode - Code d'erreur i18n si status='error' / i18n error code
+   * @param status - New status
+   * @param errorCode - i18n error code if status='error'
    */
   setStatus: (status: SharedSessionStatus, errorCode?: string | null) => void;
   /**
-   * Met à jour la meta + les membres depuis l'abonnement Firebase.
    * Updates meta + members from the Firebase subscription.
    *
-   * @param meta - Méta-données synchronisées / Synced metadata
-   * @param members - Roster des membres / Members roster
+   * @param meta - Synced metadata
+   * @param members - Members roster
    */
   syncFromRemote: (meta: SharedSessionMeta, members: readonly SharedSessionMember[]) => void;
   /**
-   * Quitte le mode partagé et purge l'état (RGPD).
-   * Leaves shared mode and purges state (GDPR).
+   * [ADDED] Sets or clears the "ending in progress" flag (see `isEnding`).
+   * Touches nothing else in the store.
+   *
+   * @param isEnding - true when the remote deletion starts, false when it failed
+   */
+  setEnding: (isEnding: boolean) => void;
+  /**
+   * [ADDED] Sets or clears the end failure code (see `endErrorCode`). Touches nothing else in the
+   * store.
+   *
+   * @param code - i18n error code (share.end.errors.*), or null to clear it
+   */
+  setEndError: (code: EndSessionErrorCode | null) => void;
+  /**
+   * Leaves shared mode and purges state (GDPR). Also clears `isEnding` and `endErrorCode`.
    */
   clearShared: () => void;
 }
 
-/** Type combiné du store / Combined store type */
+/** Combined store type */
 type SharedSessionStore = SharedSessionState & SharedSessionActions;
 
-/** État initial / Initial state */
+/** Initial state */
 const initialState: SharedSessionState = {
   isShared: false,
   isOwner: false,
@@ -129,13 +148,14 @@ const initialState: SharedSessionState = {
   members: [],
   status: 'idle',
   errorCode: null,
+  isEnding: false,
+  endErrorCode: null,
 };
 
 /**
- * Génère un timestamp HH:mm:ss pour le logging (LOG-001).
  * Generates an HH:mm:ss timestamp for logging (LOG-001).
  *
- * @returns Timestamp formaté / Formatted timestamp
+ * @returns Formatted timestamp
  */
 const timestamp = (): string => new Date().toISOString().slice(11, 19);
 
@@ -143,7 +163,7 @@ export const useSharedSessionStore = create<SharedSessionStore>()((set) => ({
   ...initialState,
 
   setShared: (sessionId, link, isOwner = false) => {
-    set({ isShared: true, isOwner, sessionId, link });
+    set({ isShared: true, isOwner, sessionId, link, endErrorCode: null });
     console.log(
       `[INFO][useSharedSessionStore][setShared][?][${timestamp()}] ` +
         `Session marked as shared | owner: ${isOwner}`,
@@ -156,6 +176,14 @@ export const useSharedSessionStore = create<SharedSessionStore>()((set) => ({
 
   syncFromRemote: (meta, members) => {
     set({ meta, members, status: 'synced', errorCode: null });
+  },
+
+  setEnding: (isEnding) => {
+    set({ isEnding });
+  },
+
+  setEndError: (code) => {
+    set({ endErrorCode: code });
   },
 
   clearShared: () => {

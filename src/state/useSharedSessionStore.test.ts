@@ -1,15 +1,13 @@
 /**
  * @file useSharedSessionStore.test.ts
- * @description Tests unitaires du store useSharedSessionStore (F5 — NON persisté)
- *              + de l'action useSessionStore.loadSharedSession (reconstruction des
- *              participants + application du midpoint).
- *              Unit tests for the useSharedSessionStore (F5 — NOT persisted) plus
- *              the useSessionStore.loadSharedSession action.
+ * @description Unit tests for the useSharedSessionStore (F5 — NOT persisted) plus
+ *              the useSessionStore.loadSharedSession action (participants rebuilt
+ *              and midpoint applied).
  *
  * @module state/useSharedSessionStore.test
  */
 
-// [ADDED] F5 — Tests unitaires useSharedSessionStore + loadSharedSession
+// [ADDED] F5 — useSharedSessionStore + loadSharedSession unit tests
 import {
   SHARE_TTL_GUEST_MS,
   type SharedSession,
@@ -17,7 +15,7 @@ import {
   type SharedSessionMeta,
 } from '@entities/SharedSession';
 import { useSessionStore } from '@state/useSessionStore';
-import { useSharedSessionStore } from '@state/useSharedSessionStore';
+import { useSharedSessionStore, type SharedSessionStatus } from '@state/useSharedSessionStore';
 
 const NOW = 1_700_000_000_000;
 
@@ -45,6 +43,8 @@ const resetStore = () => {
     members: [],
     status: 'idle',
     errorCode: null,
+    isEnding: false,
+    endErrorCode: null,
   });
 };
 
@@ -70,6 +70,8 @@ describe('useSharedSessionStore', () => {
       expect(state.members).toEqual([]);
       expect(state.status).toBe('idle');
       expect(state.errorCode).toBeNull();
+      expect(state.isEnding).toBe(false);
+      expect(state.endErrorCode).toBeNull();
     });
   });
 
@@ -82,7 +84,7 @@ describe('useSharedSessionStore', () => {
       expect(state.isShared).toBe(true);
       expect(state.sessionId).toBe('session-001');
       expect(state.link).toBe('mivro://session/session-001');
-      // 3ᵉ param optionnel `isOwner` non fourni → défaut false (membre/join).
+      // Optional 3rd param `isOwner` not provided → defaults to false (member/join).
       expect(state.isOwner).toBe(false);
     });
 
@@ -95,7 +97,7 @@ describe('useSharedSessionStore', () => {
     });
 
     it('flags isOwner=false when joined (3rd arg false)', () => {
-      // On part d'un état owner pour vérifier que join le repasse à false.
+      // Start from an owner state to check that join sets it back to false.
       useSharedSessionStore.setState({ isOwner: true });
 
       useSharedSessionStore
@@ -103,6 +105,20 @@ describe('useSharedSessionStore', () => {
         .setShared('session-002', 'mivro://session/session-002', false);
 
       expect(useSharedSessionStore.getState().isOwner).toBe(false);
+    });
+
+    it('clears a previous end failure, even when shared again under the same id', () => {
+      useSharedSessionStore
+        .getState()
+        .setShared('session-001', 'mivro://session/session-001', true);
+      useSharedSessionStore.getState().setEndError('network');
+
+      // Same id: the shared id is the local session id, so a new share reuses it.
+      useSharedSessionStore
+        .getState()
+        .setShared('session-001', 'mivro://session/session-001', true);
+
+      expect(useSharedSessionStore.getState().endErrorCode).toBeNull();
     });
   });
 
@@ -131,6 +147,17 @@ describe('useSharedSessionStore', () => {
 
       expect(useSharedSessionStore.getState().errorCode).toBeNull();
     });
+
+    it.each<SharedSessionStatus>(['synced', 'error'])(
+      'keeps the end failure when the status becomes %s',
+      (status) => {
+        useSharedSessionStore.getState().setEndError('network');
+
+        useSharedSessionStore.getState().setStatus(status, 'expired');
+
+        expect(useSharedSessionStore.getState().endErrorCode).toBe('network');
+      },
+    );
   });
 
   // ─── syncFromRemote ───────────────────────────────────────
@@ -154,6 +181,14 @@ describe('useSharedSessionStore', () => {
 
       expect(useSharedSessionStore.getState().members.map((m) => m.memberId)).toEqual(['b']);
     });
+
+    it('keeps the end failure (restored data after a refused deletion)', () => {
+      useSharedSessionStore.getState().setEndError('permission_denied');
+
+      useSharedSessionStore.getState().syncFromRemote(makeMeta(), [makeMember('a')]);
+
+      expect(useSharedSessionStore.getState().endErrorCode).toBe('permission_denied');
+    });
   });
 
   // ─── clearShared (purge) ──────────────────────────────────
@@ -168,6 +203,8 @@ describe('useSharedSessionStore', () => {
         members: [makeMember('a')],
         status: 'synced',
         errorCode: 'network',
+        isEnding: true,
+        endErrorCode: 'network',
       });
 
       useSharedSessionStore.getState().clearShared();
@@ -181,10 +218,73 @@ describe('useSharedSessionStore', () => {
       expect(state.members).toEqual([]);
       expect(state.status).toBe('idle');
       expect(state.errorCode).toBeNull();
+      // The "ending in progress" flag is part of the purge.
+      expect(state.isEnding).toBe(false);
+      // The end failure goes with the session it was raised for.
+      expect(state.endErrorCode).toBeNull();
     });
   });
 
-  // ─── Non-persistance (RGPD) ───────────────────────────────
+  // ─── setEndError ──────────────────────────────────────────
+  describe('setEndError', () => {
+    it('sets the end failure code without touching the shared state', () => {
+      useSharedSessionStore
+        .getState()
+        .setShared('session-001', 'mivro://session/session-001', true);
+      useSharedSessionStore.getState().syncFromRemote(makeMeta(), [makeMember('a')]);
+      const before = useSharedSessionStore.getState();
+
+      useSharedSessionStore.getState().setEndError('network');
+
+      expect(useSharedSessionStore.getState()).toEqual({ ...before, endErrorCode: 'network' });
+    });
+
+    it('clears the end failure code with null', () => {
+      useSharedSessionStore.getState().setEndError('network');
+
+      useSharedSessionStore.getState().setEndError(null);
+
+      expect(useSharedSessionStore.getState().endErrorCode).toBeNull();
+    });
+  });
+
+  // ─── setEnding ────────────────────────────────────────────
+  describe('setEnding', () => {
+    it('sets the flag without touching the shared state', () => {
+      useSharedSessionStore
+        .getState()
+        .setShared('session-001', 'mivro://session/session-001', true);
+      useSharedSessionStore.getState().syncFromRemote(makeMeta(), [makeMember('a')]);
+
+      useSharedSessionStore.getState().setEnding(true);
+
+      const state = useSharedSessionStore.getState();
+      expect(state.isEnding).toBe(true);
+      expect(state.isShared).toBe(true);
+      expect(state.isOwner).toBe(true);
+      expect(state.sessionId).toBe('session-001');
+      expect(state.meta).toEqual(makeMeta());
+      expect(state.members.map((m) => m.memberId)).toEqual(['a']);
+      expect(state.status).toBe('synced');
+    });
+
+    it('clears the flag (failed deletion) and keeps the shared state', () => {
+      useSharedSessionStore
+        .getState()
+        .setShared('session-001', 'mivro://session/session-001', true);
+      useSharedSessionStore.getState().setEnding(true);
+
+      useSharedSessionStore.getState().setEnding(false);
+
+      const state = useSharedSessionStore.getState();
+      expect(state.isEnding).toBe(false);
+      expect(state.isShared).toBe(true);
+      expect(state.isOwner).toBe(true);
+      expect(state.sessionId).toBe('session-001');
+    });
+  });
+
+  // ─── Non-persistence (GDPR) ───────────────────────────────
   describe('non-persistence (GDPR)', () => {
     it('is NOT wrapped with a persist middleware', () => {
       expect((useSharedSessionStore as unknown as { persist?: unknown }).persist).toBeUndefined();
@@ -193,7 +293,7 @@ describe('useSharedSessionStore', () => {
 });
 
 // ═══════════════════════════════════════════════════════════════
-// useSessionStore.loadSharedSession (F5) — reconstruction locale
+// useSessionStore.loadSharedSession (F5) — local rebuild
 // ═══════════════════════════════════════════════════════════════
 describe('useSessionStore.loadSharedSession', () => {
   const makeShared = (overrides: Partial<SharedSession> = {}): SharedSession => ({

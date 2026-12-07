@@ -1,7 +1,668 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-09-26 (harness v2 — le harness devient une frontière de confiance).
+> Dernière mise à jour : 2026-12-03 (index `memberUids` : midpoint réservé aux membres, `meta` à
+> son propriétaire, ADR-019). Avant : tests des règles RTDB sur l'émulateur Firebase, ADR-018 ;
+> correctif `publishLocation`, J-072.
+
+## Index `memberUids` : midpoint réservé aux membres (2026-12-03, branche `fix/index-member-uids`)
+
+Ferme les deux trous connus d'ADR-017, figés en `assertSucceeds` par le lot précédent.
+Décisions de Cédric (« on suit tes recos ») tracées par **ADR-019**.
+
+- **Règles** (`database.rules.json`) :
+  - `meta/.write` gagne `(!data.exists() || data.child('ownerUid').val() === auth.uid)` : une
+    `meta` existante n'est réécrite que par son propriétaire (ferme l'effacement du midpoint par
+    une réécriture à l'identique).
+  - `meta/midpoint` et `meta/midpointRadius` ont leur propre `.write` : connecté,
+    `meta/ownerUid` présent (pas de `meta` réduite au midpoint sur une session supprimée), et
+    propriétaire ou membre indexé.
+  - Nouveau nœud `sessions/<id>/memberUids/<uid>` = `memberId`, **à côté de `meta`** (écart à
+    ADR-017 et au TODO : sous `meta`, la règle « propriétaire seul » l'aurait bloqué, et `meta`
+    est écrite en bloc). Écrit par son titulaire, retiré aussi par le propriétaire ; valeur :
+    chaîne non vide, sans `/`, qui nomme un membre portant ce `uid`.
+- **Client** (`FirebaseSessionShareService`) : `joinSharedSession` écrit `members/<memberId>` +
+  `memberUids/<uid>` en une mise à jour multi-chemins au niveau session ; `removeMember` (seul
+  appelant : rollback de `JoinSessionUseCase`) retire les deux de même. Le propriétaire n'a pas
+  d'entrée. `memberPath` supprimé (plus utilisé).
+- **Tests** : `databaseRules.test.ts` 34 cas (structure, `meta`, `midpoint`, `memberUids`) ;
+  `FirebaseSessionShareService.test.ts` 88 cas (mises à jour multi-chemins de la jonction et du
+  retrait) ; `databaseRules.rules.test.ts` : les deux anciens trous passent en `assertFails`, + 9
+  cas (index sans membre, vers le membre d'un autre `uid`, écrit pour un autre `uid`, valeur
+  malformée, retrait par le propriétaire accepté, par un inconnu refusé ; midpoint refusé à un
+  membre non indexé ou retiré, accepté au propriétaire), soit **55 cas, passés verts sur
+  l'émulateur le 2026-12-04** (`npm run test:rules`, lancé par Cédric).
+- **Mineurs du lot précédent** : test « attend tous les envois en vol du nœud, pas seulement le
+  dernier » (`FirebaseRealtimeService.test.ts`) ; ligne `leaveSession` d'ARCHITECTURE.
+- **Suite principale** : 98 suites, 1923 tests verts (`npx jest`, 2026-12-03).
+- **Rupture acceptée sans migration** : un invité sur un ancien build n'a pas d'entrée d'index,
+  son `updateMidpoint` est refusé. Un invité qui a rejoint avant le déploiement ne se répare pas en
+  rejoignant à nouveau (déjà membre, rien n'est réécrit) : le propriétaire termine la session, en
+  crée une nouvelle et envoie le nouveau lien. Risque restant : un inconnu qui a le lien peut rejoindre, puis
+  déplacer le midpoint (il apparaît alors dans les membres). Limite : un même `uid` qui rejoint
+  deux fois indexe le dernier membre, et le rollback de celui-ci retire l'entrée.
+- **Reste à Cédric** (RUNBOOK, « Index `memberUids` ») : `npm run test:rules` (passé vert le
+  2026-12-04), installer le nouveau build, **puis** `firebase deploy --only database`, puis vérifier sur deux appareils.
+
+## Tests des règles RTDB sur l'émulateur Firebase (2026-12-03, branche `test/regles-rtdb-emulateur`)
+
+Jusqu'ici, `databaseRules.test.ts` ne figeait que le texte de `database.rules.json`. Les six
+points validés par Cédric (« on suit tes recos ») sont tracés par ADR-018.
+
+- **Outillage (fichiers du harness, posés par Cédric)** : dépendance de dev
+  `@firebase/rules-unit-testing` 5.0.2 (pair `firebase` ^12, satisfait par le `firebase` 12.15
+  hissé ; la 6.x exige ^13), autorisée dans `scripts/allowed-dependencies.json` ; script
+  `npm run test:rules` (`firebase emulators:exec --only database --project demo-mivro`, via le
+  `firebase-tools` global) ; `jest.rules.config.js` (Node, `*.rules.test.ts`) ; la suite
+  principale et `test:unit` ignorent `*.rules.test.ts` ; `scripts/harness.lock` rescellé.
+- **Bug de production trouvé par la suite (J-072), corrigé dans ce lot** : `publishLocation`
+  armait `onDisconnect().update({ isOnline: false, uid })` **avant** sa première écriture. Le
+  serveur contrôle une écriture différée dès qu'elle est armée, champ par champ, contre les
+  données en base : sur un nœud absent, `isOnline` est vu sans `uid` et `.write` le refuse, même
+  si le merge porte `uid`. Comme `publishLocation` est la seule écriture qui crée le nœud, chaque
+  publication échouait, propriétaire compris, depuis le déploiement des règles du 2026-12-03.
+  Diagnostic par sept cas temporaires sur l'émulateur (préparation refusée sur un nœud neuf, la
+  position seule acceptée, tout accepté une fois le nœud créé). Correctif retenu par Cédric
+  (option a) : la position d'abord, puis `onDisconnect` armé. Fenêtre connue : le serveur
+  oublie l'armement une fois exécuté, donc après chaque (re)connexion, une coupure entre
+  l'écriture et l'armement laisse le participant affiché en ligne jusqu'à l'envoi suivant, ou
+  indéfiniment si l'app meurt entre les deux. Écartés : `onDisconnect().set` (efface la dernière position à la déconnexion) et
+  l'assouplissement des règles (nœud sans propriétaire). Test unitaire de l'ordre inversé, et
+  nouveau cas : pas d'armement si l'écriture échoue.
+- **Course envoi / départ (3e revue), corrigée** : avec le nouvel ordre, un départ pendant un
+  envoi en vol pouvait annuler avant l'armement, qui survivait alors à la suppression (nœud
+  fantôme à la coupure suivante). L'adapter garde les envois en vol par nœud, et
+  `leaveSession` les attend, échecs compris, avant d'annuler. Trois tests unitaires.
+- **Suite `databaseRules.rules.test.ts`** (46 cas) : refus hors connexion et hors `sessions` ;
+  création multi-chemins de `createSharedSession`, `ownerUid` forcé, champs requis, valeurs et clés
+  inconnues ; champs de `meta` figés, même pour le propriétaire ; forme de `midpoint` et rayon ;
+  suppression de la session par le propriétaire seul ; membres et participants écrits sous leur
+  `uid` seulement, retirés par eux ou par le propriétaire (clause propriétaire prouvée sur un nœud
+  stampé d'un autre `uid`), `uid` effacé par son titulaire refusé ; `publishLocation` (la position,
+  puis `onDisconnect` armé), et refus d'armer un `onDisconnect` sur un nœud neuf, avec ou sans
+  `uid` ; séquences de l'item TODO
+  (création sur des participants déjà là, re-partage, re-création après la fin, point GPS et
+  membre orphelins, `meta` réduite au midpoint refusée).
+- **Comportements connus figés en `assertSucceeds`** : un inconnu connecté peut déplacer le
+  midpoint (le lot `memberUids` le basculera), ou l'effacer en réécrivant `meta` à l'identique ;
+  re-création d'une session sous un id supprimé ; écritures orphelines après la fin.
+- **Écart au TODO** : un re-partage par le propriétaire avec la même `meta` est accepté (et efface
+  le midpoint) ; seul un re-partage avec de nouvelles dates est refusé. README corrigé.
+- **Revue** : 1re passe CHANGES_REQUESTED (retrait par le propriétaire non prouvé, README du
+  re-partage, compte de cas, raisons de refus dans les titres, cas `uid: null`), corrigée.
+  Piste de test de mutation des règles notée dans ADR-018, pour Cédric.
+- `databaseRules.test.ts` : en-tête mis à jour (la suite d'évaluation existe désormais).
+- **`npm run test:rules`** lancé par Cédric (le sandbox de l'agent ne peut pas lancer
+  `firebase-tools`, qui écrit dans `~/.config`) : 44/45 au premier passage, qui a montré J-072,
+  puis 46/46 avec le correctif, le 2026-12-03.
+- **Reste à Cédric** : `npm run test:rules` avant chaque déploiement des règles, push, puis le test temps réel sur appareil avec un build qui
+  porte le correctif. Les règles ne changent pas : rien à redéployer.
+
+## Audit npm, J-040 lot 6 — `ws`, `websocket-driver`, `cross-spawn` (2026-12-03, branche `chore/audit-ws-websocket-driver`)
+
+Le capteur `audit` a bloqué le pre-push de `fix/finitions-anonymous-auth` sur huit avis publiés
+en amont (GHSA-37g9-w4hg-h9qr, GHSA-7487-9gcw-9w8w, GHSA-9g4r-f5gq-qjrr, GHSA-c4gv-fww2-jp3r,
+GHSA-ghv9-86vm-4v8m, GHSA-j7r2-xppq-m353, GHSA-v36f-rjg3-3v46, GHSA-v674-7268-hvqh). Correctif
+ciblé validé par Cédric (« on suit tes recos ») : `npm update ws websocket-driver cross-spawn`,
+lockfile seul, dans les plages déjà déclarées.
+
+- `ws` 7.5.13 → 7.5.14 et 6.2.6 → 6.2.7 ; `websocket-driver` 0.7.5 → 0.8.3 (tire
+  `websocket-extensions` 0.1.4 → 0.3.0) ; `cross-spawn` 7.0.6 → 7.1.2. Toutes transitives :
+  `ws` via Metro, `react-native`, `react-devtools-core` et la CLI React Native, `cross-spawn` via
+  ESLint, Jest (`execa`) et la CLI, `websocket-driver`
+  via `@react-native-firebase/app` → SDK JS `firebase` → `@firebase/database` → `faye-websocket`
+  (transport Node de ce SDK). Aucun paquet natif, aucun code applicatif touché.
+- Écartés : `npm audit fix` complet (58 changements, dont `i18next` dans l'app), acceptation dans
+  `audit-accepted.json`, build natif dédié.
+- `scripts/harness.lock` rescellé par Cédric pour le nouveau lockfile.
+
+## Finitions Anonymous Auth (2026-12-03, branche `fix/finitions-anonymous-auth`)
+
+Trois items P3 nés de `fix/anonymous-auth`. Option 1 et sept choix de conception validés par
+Cédric le 2026-12-03 (« on suit tes recos »). Pas d'ADR : finition dans le cadre d'ADR-017.
+
+- **Ports d'abonnement** : `onError?` optionnel sur `ISessionShareService.subscribeToSharedSession`
+  (`SharedSessionErrorHandler`) et `IRealtimeService.subscribeToSession` (`RealtimeErrorHandler`),
+  relayé tel quel par `TrackParticipantsUseCase.subscribe`. Les deux adapters l'appellent une
+  seule fois, avec l'erreur typée, quand la connexion anonyme échoue (`auth_unavailable`), quand
+  le serveur coupe l'écoute (`cancelCallback`) ou quand `onValue` lève à l'attache ; jamais après
+  `unsubscribe`. Le crash reporter reçoit chaque échec une fois, comme avant. Pas de nouvel essai
+  automatique.
+- **Session partagée** : `useSharedSessionSync` renvoie `{ subscriptionErrorCode, retry }`. Code en
+  état local du hook (pas dans le store), effacé au nettoyage de l'effet, donc avant chaque nouvel
+  abonnement ; `retry()` incrémente un compteur, dépendance de l'effet. Un abonnement impossible à
+  poser (levée synchrone, `not_configured`) est traité pareil. La session reste affichée : ni
+  purge, ni `clearShared`.
+- **Suivi** : `useRealtimeTracking` renvoie `isSubscriptionFailed`, `isSubscriptionErrorShown` (l'échec d'abonnement est la cause affichée) et `retrySubscription`. L'échec
+  passe par `trackingErrorCode` ; une erreur GPS ou de publication garde la priorité (règle GPS >
+  réseau inchangée), et l'échec d'abonnement réapparaît quand elle s'efface. La reprise ne
+  remplace que l'abonnement, sans rappeler `start()` : veille GPS, publication et consentement
+  intacts.
+- **Carte** : message `map-sync-error` (« La session n'est plus synchronisée. {{reason}} », clé
+  `share:sync.error`, FR + EN, `reason` tiré de `share:errors.<code>`, annoncé sur iOS). Un seul
+  bouton « Réessayer » (`map-btn-retry-subscription`, `common:errors.boundary.retry`) relance
+  l'abonnement en échec, ou les deux ; il n'apparaît que si cet échec est la cause affichée (pas sous un message GPS prioritaire).
+- **Décisions de Cédric (2026-12-03)** : pas d'`accessibilityHint` sur ce bouton (une seule clé
+  nouvelle, le message au-dessus donne le contexte) ; le `status` du suivi reste `connecting`
+  quand l'abonnement échoue, seul `trackingErrorCode` le signale.
+- **Fin de session** : `EndSessionErrorCode` et `toEndSessionErrorCode` dans
+  `ISessionShareService.ts` ; tout code hors de `not_configured`, `network`, `permission_denied`,
+  `auth_unavailable` et `unknown` devient `unknown` avant `setEndError`. `endErrorCode` est typé
+  `EndSessionErrorCode | null` dans `useSharedSessionStore` et `useSessionShare` ;
+  `locales.errorCodes.test.ts` vérifie `share.end.errors` sur `Record<EndSessionErrorCode, true>`.
+- **Règles** : `meta/midpoint` exige `hasChildren(['latitude', 'longitude'])` ; le contenu écrit par
+  `updateMidpoint` reste accepté (`databaseRules.test.ts`).
+- Tests : 1804 → 1913, 98 suites (adapters RTDB, `TrackParticipantsUseCase`,
+  `ISessionShareService`, `useSharedSessionSync`, `useRealtimeTracking`, `useSessionShare`,
+  `MapScreen`, `locales.errorCodes.test.ts`, `databaseRules.test.ts`).
+- TODO : les trois items P3 cochés.
+- Reste à Cédric (RUNBOOK, « Anonymous Auth ») : un seul `firebase deploy --only database` pour
+  ADR-017 et la forme de `midpoint`, après le fournisseur Anonyme, le build natif et le vidage de
+  `sessions` ; puis vérifs sur deux appareils.
+
+## Firebase Anonymous Auth (2026-11-30, branche `fix/anonymous-auth`)
+
+Item P2 du TODO (« Firebase Anonymous Auth »). Dix décisions validées par Cédric le 2026-11-30
+(« on suit tes recos »), consignées dans **ADR-017**.
+
+- **Port et adapter** : `IAnonymousAuthService` (`services/domain/auth/`, erreur typée
+  `AnonymousAuthError`, code `auth_unavailable`) et `FirebaseAnonymousAuthService`
+  (`services/infra/auth/`, `@react-native-firebase/auth`, API modulaire). `ensureSignedIn()`
+  réutilise `auth.currentUser`, sinon `signInAnonymously` ; une seule connexion en vol, libérée
+  une fois réglée (après un échec, l'essai suivant repart : « Réessayer » fonctionne) ; `uid`
+  validé par Zod ; jamais loggé.
+- **Connexion paresseuse** : une instance au container (`anonymousAuthService`), injectée dans
+  `FirebaseRealtimeService` et `FirebaseSessionShareService`, qui l'appellent avant chaque accès
+  RTDB. Aucun appel au démarrage. Les abonnements construisent la référence tout de suite, mais
+  n'attachent le listener qu'une fois l'identité obtenue (désabonnement avant : attachement
+  annulé).
+- **Données** : champ `uid` dans chaque membre et participant écrit (clés inchangées), y compris
+  l'écriture différée `onDisconnect` ; `meta.ownerUid` à la création ; les membres écrits par le
+  propriétaire portent son `uid`. Schémas Zod de lecture étendus (`uid`, `ownerUid` optionnels).
+- **`leaveSession`** annule l'`onDisconnect` avant `remove()` ; une annulation en échec est
+  remontée, la suppression est tentée quand même.
+- **Erreurs** : `auth_unavailable` ajouté à `RealtimeErrorCode` et `SessionShareErrorCode`
+  (non reporté une seconde fois, l'adapter d'identité l'a déjà fait) ; clés
+  `realtime:errors.auth_unavailable`, `share:errors.auth_unavailable` et
+  `share:end.errors.auth_unavailable` (FR + EN), affichées par les écrans d'erreur existants.
+- **Règles** (`database.rules.json`) : lecture `auth != null` ; niveau session limité à la
+  suppression par `meta.ownerUid` (ou session absente) ; `ownerUid` exigé et immuable dans
+  `meta` ; membres et participants : création sous son `uid`, modification par cet `uid`,
+  suppression aussi par le propriétaire ; `uid` exigé et immuable. Ferme « supprimer puis
+  recréer » pour tout autre que le propriétaire. Table appel client → règle et risques restants
+  dans `database.rules.README.md`.
+- **Dépendance** : `@react-native-firebase/auth` ajoutée par Cédric (liste autorisée,
+  `npm install`, `pod install`, relock, 2026-11-30).
+- **Complément après revue (2026-11-30)** : `JoinSessionUseCase` met `updateMidpoint` (étape 5)
+  sous try/catch. Depuis ADR-017, `meta/.write` exige cinq champs dont `ownerUid` : une session
+  supprimée entre la relecture et `updateMidpoint` ne recrée plus de `meta`, l'écriture est
+  refusée, et le nœud membre de l'invité (son adresse exacte) restait en base. En cas d'échec,
+  quel que soit le code, le use case relit la session : `null` → `removeMember` best-effort pour
+  un nouveau membre puis `not_found` (même sortie qu'à l'étape 4, factorisée dans
+  `abortDeletedSessionJoin`) ; session présente ou relecture en échec → erreur d'origine relancée.
+  Nouvelle suite `src/i18n/locales.errorCodes.test.ts` : chaque code d'erreur a sa clé FR et EN
+  dans `share.errors`, `realtime.errors` et `share.end.errors` (pour ce dernier, les seuls codes
+  que la fin de session peut afficher). Ces clés sont construites dynamiquement, le lint ne les
+  voit pas.
+- Tests : 1651 → 1804, 96 → 98 suites (`FirebaseAnonymousAuthService.test.ts`, 16 tests ;
+  `locales.errorCodes.test.ts` ; `databaseRules.test.ts` 8 → 20 ; adapters RTDB, entités,
+  container, `JoinSessionUseCase`, `JoinSessionScreen`).
+- TODO : item coché ; deux items P3 ajoutés (abonnement dont la connexion anonyme échoue, jamais
+  rattaché et sans retour à l'UI ; index `memberUids` pour réserver `meta.midpoint` aux membres).
+- Reste à Cédric (RUNBOOK, « Anonymous Auth ») : activer le fournisseur Anonyme, build natif,
+  vider `sessions`, `firebase deploy --only database`, puis vérifs sur deux appareils.
+
+## Finitions F5 (2026-11-30, branche `fix/finitions-f5`)
+
+Trois items P3 du TODO, décisions de Cédric le 2026-11-30.
+
+- **Carte, brouillon vide** (« brouillon vide = aucune session ») : `MapScreen` affiche
+  « Aucune session active » pour une session sans participant, quel que soit son statut. Le
+  brouillon vide recréé par l'onglet Création après une fin de session ne fait plus afficher
+  « Calcul en attente ». Exception, validée par Cédric le 2026-11-30 : tant que le propriétaire
+  peut terminer la session partagée (`canEndSession || isEnding`), il garde l'écran d'avant, pour
+  ne pas perdre « Terminer la session ».
+- **Langue du géocodage inversé** : `useCreateSessionFlow.addByGps` et
+  `useJoinStartPoint.locateByGps` passent la langue i18n courante
+  (`getCurrentLanguage()`, nouveau dans `src/i18n/currentLanguage.ts`, sans effet de bord à l'import contrairement à `index.ts` : `i18n.resolvedLanguage`, sinon
+  `FALLBACK_LANGUAGE`), lue au moment de l'appel, au lieu de `'fr'`. Pas de `useTranslation()`
+  pour cela : le capteur `locales.keys` n'accepte que la forme `const { t } = useTranslation('ns')`.
+- **Jonction vérifiée avant le choix** (« vérifier avant le choix ») : fonction pure
+  `evaluateJoinEligibility` (`services/domain/sharing/joinEligibility.ts`), utilisée par
+  `JoinSessionUseCase.execute` (comportement inchangé) et par la nouvelle méthode
+  `JoinSessionUseCase.checkEligibility`. Hook `useJoinEligibility` ; `JoinSessionScreen` affiche
+  une vue « vérification » (`join-screen-checking`), puis le choix du point de départ, ou la vue
+  d'erreur `share:errors.*` (« Réessayer » revérifie). Lecture en échec → choix proposé
+  (fail-open). Nouvelles clés `share:join.checkingTitle`, `checkingDescription`,
+  `checkingAccessibilityLabel`, `recheckHint` (FR + EN).
+- Tests : +95 (`evaluateJoinEligibility`, `JoinSessionUseCase.checkEligibility`,
+  `useJoinEligibility`, `getCurrentLanguage`, `useCreateSessionFlow`, `useJoinStartPoint`,
+  `JoinSessionScreen`, `MapScreen`, navigation) ; 1556 → 1651, 93 → 96 suites. Pas d'ADR
+  (aucune décision d'architecture nouvelle).
+- TODO : les trois items cochés ; deux items P3 ajoutés, relevés par le testeur : propriétaire
+  d'une session partagée vidée sans `midpoint` (« Calcul en attente », sans bouton « Terminer la
+  session », antérieur au lot) et capteur `locales.keys` qui refuse
+  `const { i18n } = useTranslation()` (à soumettre à Cédric).
+- Reste à Cédric (RUNBOOK, « Vérifs device ») : lien de session terminée ou expirée → erreur sans
+  choix du point de départ ; téléphone en anglais → adresses GPS en anglais ; après « Terminer la
+  session » ou une fin vue par l'invité → « Aucune session active ».
+
+## Fin de session côté propriétaire (2026-11-27, branche `fix/fin-de-session-proprietaire`)
+
+Deux items déjà inscrits au TODO (« Bouton « Terminer la session » côté propriétaire » et
+« Propriétaire qui ouvre son propre lien d'invitation », P2, relevés par le reviewer sur
+`fix/jonction-invite-fin-de-session`). Options retenues par Cédric le 2026-11-26 (« on suit tes
+recos »).
+
+- **Hook** (`useSessionShare`) : nouvelle méthode `endSession(): Promise<boolean>`, avec
+  `isEnding` et `endErrorCode` (distincts de `isBusy`/`errorCode`). Elle **attend**
+  `deleteSharedSession`, puis fait `clearShared` et `resetSession` ; en cas d'échec, rien de
+  local n'est touché et le code d'erreur est exposé. `isEnding` est lu dans le store partagé
+  (correctif de revue, ci-dessous). `endErrorCode` aussi (revues 2 à 4) : effacé par
+  `clearShared` et `setShared`. Garde : `false` sans erreur si rien n'est partagé, refus
+  (`unknown`) pour un non-propriétaire ou une session sans `sessionId`. `useCreateSessionFlow.reset` est inchangé
+  (best-effort, toujours sans appelant).
+- **Garde de `join`** : si l'appareil est propriétaire du même `sessionId`, `join` retourne
+  `true` sans effet ; `isOwner` reste à `true`.
+- **`MapScreen`** : bouton « Terminer la session » (`map-btn-end-session`, style danger), visible
+  si `isShared && isOwner`. Alerte native : « Annuler » (`common:actions.cancel`) ou
+  « Terminer » (destructif), qui fait `stop()` puis `endSession()`. Pendant l'appel : bouton
+  désactivé avec indicateur de chargement. Échec : message traduit sous le résumé
+  (`map-end-session-error`, annoncé sur iOS), session gardée pour réessayer ; le suivi temps réel
+  reste arrêté.
+- **`JoinSessionScreen`** : le propriétaire qui ouvre son propre lien est redirigé vers l'onglet
+  Carte, sans choix du point de départ ni jonction (`join-screen-own-session` le temps de la
+  redirection).
+- **`useSharedSessionSync`** : côté propriétaire, l'événement `null` de RTDB ne fait que
+  `clearShared` (pas d'alerte, pas de second `resetSession`), et il est ignoré pendant
+  `isEnding` (correctif de revue, ci-dessous).
+- i18n `share` FR + EN : `end.*` (`action`, `actionHint`, `inProgress`, `confirmTitle`,
+  `confirmMessage`, `confirm`, `errors.*`).
+- Tests : +24 (`useSessionShare` +13, `MapScreen.integration` +8, `JoinSessionScreen` +3) ;
+  Jest : 93 suites, 1499 → 1523 tests.
+- **Revue du 2026-11-27 (CHANGES_REQUESTED), correctif validé par Cédric** :
+  - **Bug** : tant qu'un listener RTDB est actif, la compensation de latence fait arriver
+    l'événement `null` en local avant la réponse du serveur. Il vidait le store partagé et
+    retirait le bouton avant qu'un échec ne puisse s'afficher. Hors ligne, `remove()` restait en
+    attente sans fin.
+  - **Drapeau** : `useSharedSessionStore` gagne `isEnding` + `setEnding` (`clearShared` le remet
+    à faux). Un statut `ending` a été écarté : `setStatus` et `syncFromRemote` écrasent le statut.
+    `endSession` pose le drapeau avant la suppression ; succès → `clearShared` + `resetSession` ;
+    échec → `setEnding(false)` seul, store et abonnement intacts (si le serveur refuse, les
+    données restaurées reviennent par le listener). `useSharedSessionSync` ignore le `null` côté
+    propriétaire si `isEnding` est posé à son arrivée (`getState()`). `MapScreen` garde le bouton
+    tant que `canEndSession || isEnding`.
+  - **Hors ligne et délai** : `FirebaseSessionShareService.deleteSharedSession` lit
+    `.info/connected` et rejette tout de suite en `network` hors ligne, sans rien mettre en file ;
+    sinon `remove()` fait la course avec `DELETE_SESSION_TIMEOUT_MS` (15 s), qui rejette aussi en
+    `network`.
+  - **Fenêtre résiduelle** (TSDoc du port) : une suppression déjà en file peut s'appliquer à la
+    reconnexion alors que l'échec a été affiché ; un nouvel essai réussit (supprimer un nœud
+    absent passe).
+  - Tests : +25 (adapter, store, `useSharedSessionSync`, `useSessionShare`, `MapScreen`) ;
+    1523 → 1548. TODO : item P3 « Faux `ISessionShareService` partagé… » ajouté. Pas d'entrée
+    JOURNAL-ECHECS (défaut attrapé par le reviewer, décision de Cédric).
+  - Revues 2 à 4 : l'erreur de fin de session restait affichée sans bouton après une purge à
+    expiration (onglet Carte monté), puis revenait sur un repartage, qui reprend l'id de la session
+    locale. Elle vit désormais dans `useSharedSessionStore` (`endErrorCode`, `setEndError`) :
+    effacée par `clearShared` et `setShared`, conservée par `syncFromRemote` et `setStatus` (refus
+    serveur). `endSession` sans rien de partagé sort sans erreur. Test de `MapScreen` par le vrai
+    bouton « Partager » (même id) ; +8 tests, 1556.
+- TODO : les deux items cochés ; « Brouillon vide recréé après une fin de session distante »
+  vaut aussi côté propriétaire après « Terminer » (même `resetSession`), noté dans l'item.
+- Reste à Cédric : cas T9 du plan temps réel sur appareil, provoqué maintenant par le bouton
+  (plus de suppression dans la console RTDB), et propriétaire qui ouvre son propre lien ; dire
+  si `purgeExpiredSessions` est déployée (item « `expiresAt` sans purge automatique »).
+
+## Jonction sur une session supprimée (2026-11-26, branche `fix/jonction-session-supprimee`)
+
+Item déjà inscrit au TODO (« Jonction sur une session supprimée », relevé par le reviewer sur
+`fix/regle-meta-immuable`). Si la session était supprimée (propriétaire ou purge) pendant qu'un
+invité la rejoignait, `joinSharedSession` écrivait quand même `members/$memberId`, la relecture
+renvoyait `null` et `JoinSessionUseCase` retombait sur le roster local puis appelait
+`updateMidpoint` : il restait un nœud sans `expiresAt`, ignoré par `purgeExpiredSessions`, avec
+l'adresse de départ exacte de l'invité. Lot validé par Cédric le 2026-11-26 (« on suit tes
+recos »).
+
+- **Use case** (`JoinSessionUseCase`, étape 4) : relecture `null` → `SessionShareError`
+  `not_found`, sans `updateMidpoint` ni repli sur le roster local, que l'invité soit nouveau ou
+  déjà membre. Une relecture qui échoue (réseau) propage toujours l'erreur du port.
+- **Port** (`ISessionShareService.removeMember`) : nouvelle méthode, best-effort, documentée
+  « ne rejette jamais ». Le use case l'appelle avant de lever, pour un nouveau membre seulement
+  (un membre déjà présent n'a pas été écrit par cet appel).
+- **Adapter** (`FirebaseSessionShareService.removeMember`) : `remove()` sur `members/$memberId`
+  (accordé par la règle `.write: true` du nœud) ; sur échec, erreur mappée, loguée et remontée
+  au crash reporter, sans rejeter, y compris si le reporter lève.
+- **UI** : message `not_found` existant (`share:errors.not_found`), aucune nouvelle string.
+- **Fenêtre résiduelle**, non fermable sans transaction ni Auth : une suppression entre la
+  relecture et `updateMidpoint` laisse un `meta = { midpoint, midpointRadius }` orphelin (sans
+  adresse, coordonnée dérivée), ignoré par la purge ; un échec de `removeMember` laisse le
+  `members/$memberId`. Détail dans `database.rules.README.md` (« Risque résiduel »).
+- Tests : +6 dans `JoinSessionUseCase.test.ts` (le test de repli sur le roster local est
+  inversé, cas déjà membre ajouté), +5 dans `FirebaseSessionShareService.test.ts` ; Jest :
+  93 suites, 1488 → 1499 tests.
+- Reste à Cédric : vérification sur appareil avec le plan de test temps réel ; tests des règles
+  sur l'émulateur (item TODO « Tests des règles RTDB »).
+
+## Champs immuables de `meta` (2026-11-26, branche `fix/regle-meta-immuable`)
+
+Item déjà inscrit au TODO (« Immuabilité de `meta` contournable »). Les `.validate`
+d'immuabilité de `createdAt`, `expiresAt`, `ownerType` et `status` ne s'appliquent pas à une
+suppression : avec `".write": true` sur `meta`, un client qui connaissait l'UUID pouvait écrire
+`meta/expiresAt = null`, puis réécrire un `expiresAt` plus lointain (TTL RGPD rallongé), et de
+même pour `status`.
+
+- **Règle** (`database.rules.json`) : `sessions/$sessionId/meta` passe à
+  `".write": "newData.hasChildren(['createdAt', 'expiresAt', 'ownerType', 'status'])"`. Toute
+  écriture qui laisserait manquer un des quatre champs est refusée. La piste du TODO,
+  `newData.exists()`, ne suffisait pas (supprimer un seul champ laisse `meta` non vide) ;
+  `hasChildren` validé par Cédric le 2026-11-26.
+- **Écritures légitimes** vérifiées une par une : création (`update({ meta, members })`, accordée
+  au niveau session), `updateMidpoint` (les quatre champs restent), suppression de la session
+  entière (niveau session), purge Admin SDK (ignore les règles) ; le re-partage reste refusé par
+  l'immuabilité de `createdAt`.
+- **Provisoire** : supprimer la session entière puis la recréer avec un autre `expiresAt` reste
+  possible (même faille, un cran plus haut) ; la vraie réponse reste Firebase Anonymous Auth.
+  Détail et risque résiduel dans `database.rules.README.md`.
+- Tests : `databaseRules.test.ts` passe de 7 à 8 tests structurels (chaîne exacte de la règle,
+  liste des champs exigés égale à celle des champs immuables) ; Jest : 93 suites, 1487 → 1488
+  tests.
+- Reste à Cédric : `firebase deploy --only database`, puis création et jonction d'un partage sur
+  deux appareils (RUNBOOK).
+
+## Dette F7 : chemins de photo, contrat de suppression, fallback d'avatar (2026-11-26, branche `fix/dette-f7`)
+
+Quatre items de dette relevés par la review F7 (passe 2), déjà inscrits au TODO.
+
+- **`normalizePath`** (`ImagePickerProfilePhotoService`) : seules les URI qui commencent par
+  `file://` sont transformées. Le préfixe est retiré en tête, puis `decodeURIComponent` décode les
+  caractères encodés (espaces, accents) ; sur `URIError`, le chemin non décodé est rendu. Un
+  chemin sans préfixe ressort intact : les chemins stockés dans `User.photoUri` ne sont jamais
+  retouchés.
+- **Contrat de `deletePhoto`** : la TSDoc d'`IProfilePhotoService.deletePhoto` dit que la méthode
+  ne rejette jamais (best-effort). L'adapter protège aussi l'appel au crash reporter dans son
+  `catch`, pour qu'un reporter qui lève ne fasse pas rejeter la suppression.
+- **`AvatarPicker`** : `fallbackName={avatar.emoji}` est gardé (la prop est obligatoire dans
+  l'atom `Avatar`), avec un commentaire qui le dit inatteignable pour un id de la grille.
+- **`cameraType: 'front'`** : gardé, choix produit de Cédric du 2026-11-26, consigné en
+  commentaire dans l'adapter.
+- Commentaires des trois fichiers applicatifs et des deux fichiers de test touchés passés en
+  anglais.
+- Tests : 14 de plus dans `ImagePickerProfilePhotoService.test.ts`, 1 dans
+  `AvatarPicker.test.tsx` ; Jest : 93 suites, 1472 → 1487 tests.
+- TODO : les quatre items de dette F7 cochés. L'immuabilité de `meta` (règle
+  `".write": "newData.exists()"`) reste ouverte, pour un lot à part (livrée ensuite avec
+  `hasChildren`, voir « Champs immuables de `meta` »).
+
+## Cause GPS prioritaire dans l'erreur de suivi, Jest qui rend la main (2026-11-26, branche `fix/cause-gps-et-blocage-jest`)
+
+Deux défauts déjà inscrits au TODO. Pendant une coupure GPS, l'échec d'une publication encore en
+vol remplaçait la cause GPS (`unavailable`, `permission_blocked`) par `network`. Et `npx jest
+<fichier>` ne se terminait jamais sur les tests qui utilisent un `QueryClient` de test.
+
+- **Cause GPS prioritaire** (décision de Cédric du 2026-11-26 : un seul champ
+  `trackingErrorCode`, la cause GPS l'emporte) — `useRealtimeTracking` :
+  - une erreur GPS (callback du watch ou échec de son lancement) remplace toujours le code affiché ;
+  - l'échec d'une publication lancée avant la dernière erreur GPS ne la remplace plus ;
+  - l'échec d'une publication lancée après elle la remplace : un échantillon est arrivé, le GPS
+    est revenu.
+  - Mise en œuvre : ref `gpsErrorLaunchRef` (nombre de publications lancées à la dernière erreur
+    GPS, `null` sans erreur GPS en cours), `reportTrackingError(error, causeLaunch, source)` avec
+    `source: 'gps' | 'publish'`, `clearTrackingError()` (efface l'erreur et la ref), ref remise à
+    `null` dans `stopWatch()`. Les règles d'effacement (publication réussie lancée après la cause,
+    retrait du consentement, arrêt) sont inchangées.
+- **Jest qui rend la main** : au démontage par RTL, qui passe après le `jest.useRealTimers()` de
+  l'`afterEach` du fichier, TanStack arme un vrai timer de GC par requête (`gcTime` : 5 min par
+  défaut, 10 min dans `usePOIQuery`), qui garde le process en vie.
+  - `src/test-utils/queryClientWrapper.tsx` suit les clients créés par `createTestQueryClient()`
+    et enregistre, dès son import, un `afterEach` qui lance `cleanup()` de RTL puis `clear()` sur
+    chacun (`clearTrackedQueryClients`). L'ordre compte : vider avant le démontage laisserait
+    celui-ci réarmer un timer.
+  - `jest.setup.js` (protégé par le harness) n'est pas touché ; pas de `--forceExit`, pas de
+    `gcTime` de prod modifié.
+  - Contrainte : un client par test, créé par `createTestQueryClient()`.
+    `navigation.integration.test.tsx` et `App.test.tsx` sont alignés.
+  - Les 5 fichiers de test qui ne se terminaient pas sortent seuls, en code 0.
+- Tests : 7 de plus dans `useRealtimeTracking.test.tsx` (45) ; Jest : 93 suites, 1465 → 1472
+  tests. L'assertion « keeps a GPS error… » est resserrée sur `'unavailable'`.
+- TODO : « Cause GPS remplacée par une cause réseau » et « Jest ne rend pas la main » cochés ;
+  ajoutés, les deux mineurs du reviewer de `fix/jonction-invite-fin-de-session` : brouillon vide
+  recréé après une fin de session distante (P3), propriétaire qui ouvre son propre lien
+  d'invitation (P2, ⚠️ À SPÉCIFIER).
+- Piège : un `QueryClient` créé par `new QueryClient()` échappe au nettoyage. Un client créé une
+  seule fois pour tout le fichier (niveau module, fabrique de `jest.mock`) n'est suivi que jusqu'au
+  premier `afterEach` : acceptable dans `App.test.tsx`, qui n'a qu'un test, mais un deuxième test
+  pourrait de nouveau bloquer la sortie de Jest.
+
+## Jonction d'un invité et fin de session côté invité (2026-11-26, branche `fix/jonction-invite-fin-de-session`)
+
+Un appareil neuf ne pouvait pas rejoindre une session : sans profil, `join` échouait en `no_user`,
+et le point de départ était lu dans la session locale (`no_location`), qu'un nouvel utilisateur
+n'a pas. Et quand la session distante disparaissait, l'invité gardait la copie locale (adresses
+des autres membres) sans en être averti.
+
+- **Invité automatique** : `useSessionShare.join(sessionId, startLocation)` crée le profil invité
+  (`signInAsGuest`, ADR-004) quand l'appareil n'a pas d'utilisateur. `no_user` ne reste qu'en
+  garde-fou ; `no_location` est supprimé.
+- **Point de départ choisi à la jonction** : `JoinSessionScreen` demande le point de départ (GPS ou
+  adresse), l'affiche avec « Rejoindre » / « Changer », puis rejoint. Le membre publié porte ce
+  point, jamais celui de la session locale.
+  - Écran déplacé de `features/Sharing/screens/` vers
+    `src/features/Session/screens/JoinSessionScreen/` : `no-cross-feature-private-import`
+    interdisait à Sharing d'importer `AddressAutocomplete`. Il garde les hooks de Sharing (import
+    de hook entre features autorisé, J-016). Route `RootNavigator` mise à jour.
+  - Nouveau hook `src/features/Session/hooks/useJoinStartPoint.ts` : `startLocation`,
+    `isLocating`, `gpsErrorCode`, `locateByGps`, `selectAddress`, `clearStartLocation`. Un
+    compteur de requêtes ignore une position GPS arrivée après un autre choix.
+  - `AddressAutocomplete` : prop `showNameField?: boolean` (vraie par défaut), à `false` sur la
+    jonction, dont le chemin GPS est le bouton « Utiliser ma position » du composant.
+  - La localisation en cours s'affiche dans la vue de choix (`accessibilityLiveRegion`, annonce
+    VoiceOver sur iOS), pas sur un écran plein qui démonterait la saisie.
+- **Mapper GPS partagé** : `src/services/domain/geolocation/gpsFailureCode.ts`
+  (`toGpsFailureCode`, `GpsFailureCode`), utilisé par `useJoinStartPoint` et
+  `useCreateSessionFlow`.
+- **Fin de session côté invité** : `useSharedSessionSync({ onEndedRemotely })`. Nœud distant
+  disparu : membre → `clearShared`, `resetSession`, puis le callback, auquel `MapScreen` répond par
+  `stop()` du suivi et l'alerte `share:ended` ; propriétaire → `clearShared` seul, sans alerte.
+  À cette date, le nœud ne disparaissait que par la purge à expiration (`purgeExpiredSessions`) :
+  le chemin propriétaire était prêt mais sans interface (bouton « Terminer la session » livré le
+  2026-11-27, `fix/fin-de-session-proprietaire`).
+- **Corrections après revue** :
+  - `share:ended.message` ne désigne plus l'organisateur : « Cette session est terminée ou a
+    expiré… ».
+  - `useSharedSessionSync` lit `isOwner` à l'abonnement (`getState()` dans le corps de l'effet),
+    plus à l'arrivée de la suppression. `reset` appelle `clearShared()` (`isOwner` à false) avant
+    l'événement null de RNFirebase : le propriétaire aurait reçu `stop()` et l'alerte sur son
+    propre appareil (J-070). Test d'intégration avec le vrai `useCreateSessionFlow` ajouté.
+  - `useJoinStartPoint.addressUnresolved` : true quand le GPS n'a pas pu résoudre l'adresse hors
+    ligne, remis à false par `selectAddress`, `clearStartLocation` et une nouvelle demande.
+    `JoinSessionScreen` affiche la notice `join-gps-notice` (`share:join.gpsAddressUnresolved`),
+    annoncée par `announceForAccessibility` sur iOS et en live region sur Android.
+- i18n `share` FR + EN : `join.*` (choix du point de départ, `gpsAddressUnresolved`),
+  `startPointErrors.*`, `ended.*`.
+- Tests : 81 de plus (Jest : 91 → 93 suites, 1384 → 1465 tests). Nouveaux fichiers
+  `useJoinStartPoint.test.tsx` et `gpsFailureCode.test.ts` ; complétés : `JoinSessionScreen`,
+  `useSessionShare`, `useSharedSessionSync`, `AddressAutocomplete`, `MapScreen` (intégration).
+- TODO : item « copie locale d'une session terminée » coché ; ajoutés : la vérification de la
+  session avant le choix du point de départ (⚠️ À SPÉCIFIER), le bouton « Terminer la session »
+  (⚠️ À SPÉCIFIER), la langue du géocodage inversé, le hint manquant de `join-btn-open-map` et
+  l'annonce de la notice GPS de `CreateSessionScreen` (A11Y).
+- Défauts passés à travers le harness : J-069 (doc, `docclaims`), J-070 (course sur le rôle
+  propriétaire, trouvée par le reviewer).
+- Reste à Cédric : cas T2 (jonction d'un invité neuf) et T9 (fin de session vue par l'invité) du
+  plan temps réel, sur appareil. Depuis le 2026-11-27 (`fix/fin-de-session-proprietaire`), T9 se
+  provoque avec le bouton « Terminer la session » du propriétaire, sans passer par la console RTDB.
+
+## Erreur de suivi durable sur la carte (2026-11-19, branche `fix/erreur-suivi-durable`)
+
+`useRealtimeStore.status` portait à la fois la santé de l'abonnement et les échecs du partage de
+ma position : une erreur du GPS ou de la publication s'affichait, puis le prochain instantané des
+autres participants posait `connected` et l'effaçait, alors que ma position n'était plus publiée.
+
+- `useRealtimeStore` : `trackingErrorCode` et `setTrackingError`, à part de `status` et
+  `errorCode` ; remis à `null` par `startTracking` et `stopTracking`. Commentaires traduits en
+  anglais.
+- `useRealtimeTracking` : les erreurs du watch GPS (callback et lancement) et de la publication
+  posent l'erreur de suivi ; elle s'efface à la première publication réussie et au retrait du
+  consentement. Un échec de publication arrivé après l'arrêt ou un changement de session est ignoré.
+- `MapScreen` affiche l'erreur de suivi en priorité, sinon l'erreur de connexion ; le bouton reste
+  « Arrêter le partage » pendant l'erreur (décision de Cédric : le suivi reprend seul si le GPS
+  revient).
+- 11 tests de plus (store 3, hook 5, `MapScreen` 3) ; les tests d'erreur GPS du hook vérifient
+  désormais l'erreur de suivi.
+- Courses des publications en vol (MINEURS du reviewer) : le résultat d'une publication est ignoré
+  si le watch a été arrêté depuis son lancement (arrêt, redémarrage sur la même session,
+  changement de session, retrait du consentement), et son succès n'efface pas une erreur posée
+  après son lancement (une coupure GPS signalée pendant qu'elle était en vol reste affichée).
+  4 tests de plus, qui rougissent sans le correctif.
+- Publications qui se chevauchent (MINEUR du reviewer) : une erreur n'est effacée que par le succès
+  d'une publication lancée après sa cause (numéro de lancement) ; le succès d'une publication
+  récente efface donc l'échec d'une plus ancienne, et un échec arrivé après le succès d'une
+  publication plus récente est ignoré. Le seuil retenu ne recule jamais (`Math.max`) : un échec
+  ancien arrivé en retard ne permet pas à une publication partie avant une coupure GPS de
+  l'effacer. 4 tests de plus, qui rougissent sans le correctif.
+- TODO P3 « ⚠️ À SPÉCIFIER » : pendant une coupure GPS, un échec de publication remplace la cause
+  GPS par la cause réseau (un seul code pour deux causes).
+
+## Erreurs du temps réel affichées sur la carte (2026-11-19, branche `fix/erreurs-temps-reel-carte`)
+
+`useRealtimeTracking` posait ses erreurs dans `useRealtimeStore` (`status: 'error'`, `errorCode`),
+mais aucun écran ne les montrait (ERR-003) : un invité qui acceptait de partager sa position dans
+une session partagée terminée ne voyait rien se passer.
+
+- `MapScreen` affiche `realtime:errors.<code>` sous le résumé du pied de carte, en `text.error`,
+  avec le rôle `alert` ; repli sur `realtime:errors.unknown` pour un code inconnu ou absent. Lu
+  depuis le statut et non depuis la session suivie, qu'un démarrage refusé remet à `null`.
+- Le message disparaît dès que le statut quitte `error` (redémarrage ou arrêt du suivi).
+- Annonce : VoiceOver par `announceForAccessibility` (iOS), TalkBack par la région live (Android).
+- Un refus de la localisation pendant le suivi n'emprunte plus le texte du refus du service temps
+  réel : `useRealtimeTracking` le traduit en `permission_blocked` (« Active-la dans les réglages »),
+  comme `useCreateSessionFlow` (JOURNAL J-068).
+- 8 tests d'intégration de `MapScreen`, 4 du hook ; commentaires de `MapScreen.tsx` traduits en anglais.
+- Restent au TODO : l'erreur de suivi effacée par le prochain instantané, l'annonce d'un refus répété.
+- Hors périmètre : le sort de la session locale de l'invité (« ⚠️ À SPÉCIFIER AVEC CÉDRIC »).
+
+## Marqueurs live de la carte — contraste sur les tuiles (2026-11-19, branche `fix/marqueurs-live-contraste`)
+
+Les marqueurs live de `SessionMapView` utilisaient des tokens calés sur les surfaces du thème,
+alors que les tuiles de carte restent claires en mode sombre (J-021) : ~1,78:1 en ligne en mode
+sombre, et ~2,2:1 hors ligne en mode clair, défaut trouvé en cours de tâche (J-067).
+
+- Quatre tokens `map.liveOnline`, `map.liveOnlineFill`, `map.liveOffline`, `map.liveOfflineFill`,
+  identiques dans les deux thèmes ; ≈ 4,4:1 au minimum (4,36:1, en ligne sur la tuile claire).
+- Le marqueur live (halo, bordure, point) n'utilise plus qu'eux ; 2 tests (thème clair et
+  sombre), qui échouent sur l'ancien composant.
+- Commentaires de `SessionMapView.tsx` traduits en anglais.
+- Paires du test de contraste appliquées le 2026-11-19 en session déverrouillée (ancien
+  EN-ATTENTE §8) : 12 paires `map.live*` et un test de complétude des tokens `map.*`, 103 tests.
+
+## Règles RTDB — accès au niveau de la session (2026-11-16, branche `fix/regles-rtdb-niveau-session`)
+
+L'item TODO « `sessions/$sessionId` sans `$other: false` » cachait un défaut plus large : les règles
+n'accordaient rien au niveau `sessions/$sessionId`. Or le partage F5 y fait `get`, `onValue`,
+`update` (création) et `remove` (suppression RGPD), et le temps réel F4 lit le nœud `participants`.
+Les règles RTDB n'étant pas des filtres, ces appels sont refusés avec les règles déployées ; les
+tests unitaires ne le voyaient pas, Firebase y étant mocké. Correction :
+
+- **Lecture** ouverte au niveau session (rien de plus que les trois nœuds déjà lisibles).
+- **Écriture** au niveau session seulement pour créer la session partagée (pas encore de `meta`)
+  ou la supprimer en entier ; une écriture en bloc sur une session partagée reste refusée.
+- **`$other` refusé** : aucun nœud frère de `meta`, `members` et `participants`.
+- Règles des nœuds enfants inchangées. Raisonnement par appel client dans
+  `database.rules.README.md`.
+- Test structurel `databaseRules.test.ts` ; l'évaluation réelle demande l'émulateur Firebase
+  (TODO, décision de Cédric).
+- **Re-partage** (client) : un second appui sur « Partager » republiait la session, ce que les
+  règles refusent → alerte d'échec sur une session qui fonctionne. `useSessionShare.share()`
+  réutilise désormais le lien d'une session déjà partagée (propriétaire ou invité) et rouvre la
+  share sheet, sans écrire en base (5 tests).
+- **Session terminée non republiable** (client) : la création étant accordée tant que `meta`
+  n'existe pas, un invité pouvait republier, après la suppression ou la purge de la session, sa
+  copie locale avec les adresses des autres et un nouveau TTL. Une session chargée depuis le
+  partage est désormais marquée (`MidpointSession.isSharedCopy`) et `share()` refuse de la
+  publier (erreur `closed`, « Cette session est terminée. ») ; 5 tests.
+- **Suivi temps réel d'une session terminée** (client) : après la fin distante, le suivi F4 de
+  l'invité continuait à publier sa position, ce qui recréait sous l'id supprimé un nœud sans
+  `meta`, hors de portée de la purge. `useRealtimeTracking` arrête le suivi d'une copie de
+  session partagée dès que le store partagé ne la porte plus (nœud de position retiré) et refuse
+  de le démarrer sur une copie terminée (erreur `closed`) ; 4 tests. Un consentement donné sans
+  suivi actif (après ce refus) est retiré, pour que le bouton n'affiche pas « Arrêter le
+  partage » sans rien publier ; 2 tests. Ce refus arrête d'abord tout suivi en cours, pour que
+  le consentement ne s'applique pas à une autre session restée suivie ; 1 test. Au passage, le
+  refus de
+  `share()` faute de deux participants met aussi le store partagé en erreur (1 test complété).
+- Relevé au passage : l'immuabilité de `meta` se contourne en supprimant `meta` puis en le
+  réécrivant (TODO P3).
+- **Reste à Cédric** : `firebase deploy --only database`, puis partage testé sur deux appareils.
+
+## Vue carte POI — états loading, error et empty (2026-11-16, branche `fix/poi-carte-etats`)
+
+`POIMapView` ne recevait ni `isLoading` ni `error` : pendant la recherche, ou après un échec, la vue
+carte des POI montrait une carte sans marqueur ni explication (ERR-003). Correction :
+
+- **Bandeau d'état en haut de la carte** : « Recherche des lieux... » avec un indicateur pendant le
+  chargement, « Recherche impossible » et le message traduit du code d'erreur en cas d'échec,
+  « Aucun lieu trouvé » quand la recherche ne renvoie rien. Même priorité que la liste (chargement >
+  erreur > vide), mêmes clés i18n, aucune clé ajoutée. La carte, le cercle et les marqueurs restent
+  affichés et manipulables autour du bandeau.
+- **A11y** : l'erreur est annoncée comme alerte (`accessibilityRole="alert"`), le chargement et le
+  vide passent par une live region polie ; fond opaque `surface.primary`, donc le contraste AA du
+  texte ne dépend pas des tuiles de la carte.
+- **`poiErrorKey` partagé** (`features/POI/utils/poiErrorKey.ts`), utilisé par la liste et la carte,
+  avec ses propres tests.
+- Tests : bandeau par état, priorités, erreur typée et non typée, marqueurs visibles sous l'erreur,
+  `box-none` ; intégration `POIScreen` en vue carte (chargement et erreur).
+
+## « Rayon de zone nul » — rayon de zone plancher à 500 m (2026-11-16, branche `fix/rayon-zone-nul`)
+
+Avec des participants à la même adresse, `computeRadius` renvoyait 0 : la carte (`MapScreen`) et les
+POI (`POIScreen`) testent `!midpointRadius` et affichaient « pas de calcul » alors que le calcul
+avait eu lieu, et un rayon 0 partagé aurait été rejeté à la lecture (`positive()` dans
+`MidpointSessionSchema` et `SharedSessionSchema`). Correction :
+
+- **Rayon de zone porté à 500 m au minimum** (`MIN_ZONE_RADIUS_M`, `CalculateMidpointUseCase`) : le
+  cercle est visible et couvre la zone où sont cherchés les lieux (même valeur que le plancher de
+  recherche POI, qui reste en place). Un rayon calculé au-dessus de 500 m ne change pas.
+- Schémas Zod et gardes d'écran inchangés : un rayon 0 n'est plus produit.
+- Tests : points identiques, participants à ~100 m, rayon juste au-dessus du plancher, rayon accepté
+  par les deux schémas, log du rayon plancher.
+
+## POI « rayon minuscule » — rayon de recherche plancher à 500 m (2026-11-16, branche `fix/poi-rayon-minuscule`)
+
+Symétrique du « rayon géant » : avec des participants à moins de ~200 m l'un de l'autre, le rayon
+de zone passait sous 100 m et `SearchPOIUseCase` rejetait la recherche (`invalid_input`) → « Recherche
+impossible / Erreur inattendue ». Corrections :
+
+- **Rayon de recherche porté à 500 m au minimum** (`MIN_POI_SEARCH_RADIUS_M`, `usePOIQuery`, ~6 min à
+  pied) : au-dessus de la borne de 100 m du use case, et assez large pour trouver des lieux. Le rayon
+  envoyé à la recherche est donc borné entre 500 m et 25 km ; le rayon de zone ne change pas.
+- **Test d'intégration hook + vrai use case** (`usePOIQuery.integration.test.ts`, seul le service
+  POI mocké) de 1 m à 4 900 km : la jonction que les tests unitaires mockaient (JOURNAL J-065).
+
+Hors périmètre, au TODO : rayon de zone nul (participants à la même adresse), qui affiche « pas de
+calcul » sur la carte et les POI (P2, règle produit à fixer).
+
+## POI « rayon géant » — erreur typée et rayon plafonné (2026-11-16, branche `fix/poi-rayon-geant`)
+
+Avec des participants très éloignés (Paris + Tokyo, rayon de zone ~4 900 km), la liste affichait
+« Erreur inattendue » suivi du message technique anglais. Le hook passait le rayon de zone tel quel
+à la recherche : au-dessus de 100 km, `SearchPOIUseCase` la rejetait (`invalid_input`, « Radius must
+not exceed 100000m ») sans appeler Overpass — c'est le cas du QA ; entre 25 et 100 km, Overpass
+expirait. Corrections :
+
+- **Rayon de recherche plafonné à 25 km** (`MAX_POI_SEARCH_RADIUS_M`, `usePOIQuery`), ce qui règle
+  les deux cas. Le rayon de zone (cercle de la carte, partage) ne change pas.
+- **`remark` d'Overpass lue** : une réponse HTTP 200 dont la `remark` signale un `runtime error` lève
+  `query_timeout` (« timed out ») ou `server_error` (autre, ex. mémoire), au lieu d'afficher « Aucun
+  lieu trouvé ». Une `remark` sans erreur est ignorée.
+- **Pas de nouvelle tentative sur `query_timeout`** : elle ne faisait qu'allonger le chargement
+  (jusqu'à ~75 s).
+- **État d'erreur de `POIListView`** : titre « Recherche impossible » (`errors.title`) et message
+  traduit du code ; repli `errors.unknown`. `errors.query_timeout` reformulé (« Sélectionne moins de
+  catégories ou réessaie plus tard »).
+
+Hors périmètre, au TODO : états loading et error de la vue carte (P2), bouton « Réessayer » (P3),
+rayon de zone inférieur à 100 m, rejeté de la même façon par le use case (P2, JOURNAL J-065).
 
 ## Harness v2 — frontière de confiance (2026-09-26, branche `harness/beton`, non commité)
 
@@ -164,7 +825,7 @@ sessions/{sessionId}/
 | F5 Partage     | 2026-06-29         | ✅ Fait    | `d112edb`                     |
 | F8 Biométrie   | 2026-06-29         | ✅ Fait\*  | non commité                   |
 | F6 Auth        | —                  | 📋 Backlog | —                             |
-| ADR rattrapage | —                  | 📋 Backlog | —                             |
+| ADR rattrapage | 2026-07-14         | ✅ Fait    | `3eaa6d4`                     |
 | PostHog        | —                  | 📋 Backlog | —                             |
 | Beta           | —                  | 📋 Backlog | —                             |
 
@@ -346,22 +1007,22 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 
 ---
 
-## Métriques actuelles (mesurées le 2026-11-05 pour les tests, le 2026-09-26 pour le reste)
+## Métriques actuelles (mesurées le 2026-12-03 pour les tests, le 2026-09-26 pour le reste)
 
-| Métrique                           | Valeur                                                            |
-| ---------------------------------- | ----------------------------------------------------------------- |
-| Fichiers code (`src/`, hors tests) | 124                                                               |
-| Suites de tests                    | 88                                                                |
-| Tests (cas) — `npm run check`      | 1267                                                              |
-| Entités core                       | 9                                                                 |
-| Ports                              | 9 (+`IBiometricService`)                                          |
-| Use cases                          | 9                                                                 |
-| Adapters infrastructure            | 9 (+`KeychainBiometricService`) (+2 placeholders : eta/analytics) |
-| Stores Zustand                     | 5                                                                 |
-| Hooks custom                       | 12 (+`useBiometricLock`)                                          |
-| Atoms / Molecules / Templates      | 5 / 13 / 1 (+`BiometricLockScreen`)                               |
-| Écrans                             | 6                                                                 |
-| Namespaces i18n × langues          | 10 × 2 (FR/EN) (+`biometric`)                                     |
+| Métrique                           | Valeur                                                                 |
+| ---------------------------------- | ---------------------------------------------------------------------- |
+| Fichiers code (`src/`, hors tests) | 124                                                                    |
+| Suites de tests                    | 98                                                                     |
+| Tests (cas) — `npm run check`      | 1923                                                                   |
+| Entités core                       | 9                                                                      |
+| Ports                              | 10 (+`IAnonymousAuthService`, 2026-11-30)                              |
+| Use cases                          | 9                                                                      |
+| Adapters infrastructure            | 10 (+`FirebaseAnonymousAuthService`) (+2 placeholders : eta/analytics) |
+| Stores Zustand                     | 5                                                                      |
+| Hooks custom                       | 12 (+`useBiometricLock`)                                               |
+| Atoms / Molecules / Templates      | 5 / 13 / 1 (+`BiometricLockScreen`)                                    |
+| Écrans                             | 6                                                                      |
+| Namespaces i18n × langues          | 10 × 2 (FR/EN) (+`biometric`)                                          |
 
 > F8 : +port `IBiometricService` (adapter `KeychainBiometricService`, infra/security), +store flag `usePreferencesStore.biometricEnabled`, +hook `useBiometricLock`, +molecule `BiometricLockScreen`, +gate `BiometricLockGate` dans `App.tsx`, +namespace i18n `biometric`. (F5 avait ajouté `SharedSession`, `ISessionShareService`/`FirebaseSessionShareService`, `ShareSession`/`JoinSession`, `useSharedSessionStore`, `useSessionShare` & `useSharedSessionSync`, `JoinSessionScreen`, `navigation/linking.ts`, namespace `share`.) Restent vides : `infrastructure/{eta,analytics}/`.
 > Coverage F8 (review) : core / infra / presentation au-dessus des seuils CI (core 90 / infra 70 / presentation 50 / global 70).
@@ -384,7 +1045,7 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 - **Double validation Zod défensive** : `UpdateProfileUseCase` valide le patch ET re-valide le `User` complet (`UserSchema`) — la discriminated union guest/auth peut casser si on patche naïvement. `getAvatarById` fait du `safeParse` pour tolérer un `avatarId` inconnu venant du storage (robustesse, pas de throw).
 - **Découpler les libs natives derrière un port (F7 p2)** : `react-native-image-picker` / `@dr.pogodin/react-native-fs` ne sont importés QUE par l'adapter `ImagePickerProfilePhotoService` (infra). La presentation passe par `IProfilePhotoService` (DI) → testable sans device (mocks typés), et un futur backend (upload S3) ne touche pas l'UI. Le contrat « ne pas faire fuiter de type natif au-delà de l'infra » est ce qui rend la couche substituable.
 - **Stocker un chemin, pas un binaire (F7 p2)** : la photo de profil est copiée sur le FileSystem (`Documents/profile-photos/<uuid>.jpg`) et seul le **chemin** est persisté MMKV (`User.photoUri`). Évite de gonfler le store (pas de base64), survit aux redémarrages (≠ URI `tmp/` du picker qui peut être purgée). Voir ADR-013.
-- **Cleanup FileSystem best-effort (F7 p2)** : `deletePhoto` (suppression de l'ancien fichier au remplacement / à la suppression) **ne doit jamais rejeter** — un fichier déjà absent ou non supprimable ne doit pas faire échouer la mise à jour du profil. À durcir côté contrat (TSDoc) et `normalizePath` (voir TODO dette F7).
+- **Cleanup FileSystem best-effort (F7 p2)** : `deletePhoto` (suppression de l'ancien fichier au remplacement / à la suppression) **ne doit jamais rejeter** — un fichier déjà absent ou non supprimable ne doit pas faire échouer la mise à jour du profil. Contrat écrit dans la TSDoc et `normalizePath` durci le 2026-11-26 (`fix/dette-f7`).
 - **`BottomSheet` ≠ `BottomSheetModal`** (@gorhom) : `BottomSheet` n'est PAS un portail — placé dans un `ScrollView`, il se positionne dans le flux du scroll et son contenu « fermé » s'affiche en bas du contenu (champ fantôme F1). Pour un sheet par-dessus un écran scrollable, utiliser `BottomSheetModal` + `BottomSheetModalProvider` (rendu en portail racine). `present()`/`dismiss()` au lieu de `snapToIndex(0)`/`close()`, `onDismiss` au lieu de `onClose`, pas de prop `index`.
 - **RNFirebase v25 = API modulaire** : importer `getDatabase/ref/onValue/onDisconnect/update/remove/serverTimestamp` directement depuis `@react-native-firebase/database` (tree-shakable, recommandé v22+). Pas de `[FIRApp configure]` manuel : la config se fait via `GoogleService-Info.plist` / `google-services.json` au build. Les types du SDK suffisent : **`tsc` compile à 0 erreur sans les fichiers de config** (ils ne sont nécessaires qu'au runtime).
 - **Pods Swift Firebase → `use_modular_headers!`** : sans cette directive dans le Podfile, `pod install` échoue (« Swift pod cannot yet be integrated as a static library… depends upon … which do not define modules »). À placer juste après `prepare_react_native_project!`.
@@ -404,3 +1065,8 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 - **Keychain ne fournit pas de codes d'erreur typés (F8)** : `react-native-keychain` **rejette avec un message natif libre** (pas de code structuré) — distinguer annulation utilisateur (`cancelled`, ≠ échec, à ne pas comptabiliser vers l'échappatoire), `not_enrolled`, `not_available`, `failed` (« too many attempts »/« not recognized ») et `unknown` repose sur une **heuristique de substring sur le message** (incluant `code: 13` pour le bouton négatif Android). Fragile par nature (dépend du wording natif/OS) ; centralisé dans `toBiometricError` et couvert par tests. À surveiller sur device réel.
 - **Auth biométrique via relecture d'un secret sentinelle (F8)** : il n'y a pas d'API « authentifie-moi » pure dans keychain ; on **pose** une valeur sentinelle protégée biométrie (`setGenericPassword` à l'activation) et on la **relit** (`getGenericPassword`) pour déclencher le prompt natif — succès = valeur relue conforme. La sentinelle n'a aucune valeur secrète métier et n'est **jamais loggée** (LOG-001). `disableLock` (`resetGenericPassword`) doit être **idempotent et best-effort** (ne jamais throw) pour ne pas casser le flux de désactivation/échappatoire.
 - **Prompt biométrique différé jusqu'au type connu (F8)** : tirer l'auto-prompt au montage de l'écran de verrouillage **avant** d'avoir résolu `getSupportedType()` affiche le libellé générique (« la biométrie ») au lieu de « Face ID »/« Touch ID ». Différer le 1er prompt jusqu'à `supportedType !== null`. Si aucun type ne se résout, c'est le hook qui auto-désactive le verrou (anti-lockout) — pas d'auto-prompt à tirer.
+- **Un composant de feature fixe la feature de l'écran qui l'utilise (F5, 2026-11-26)** : `no-cross-feature-private-import` interdit d'importer le composant d'une autre feature, mais pas ses hooks (J-016). Un écran qui a besoin d'`AddressAutocomplete` (Session) et des hooks de Sharing vit donc dans Session. Après un déplacement, chercher l'ancien chemin dans les docs de contexte, y compris l'arborescence en bloc de code, que `docclaims` ne lit pas (J-069).
+- **`onDisconnect` armé sur un nœud encore absent (Anonymous Auth, 2026-11-30)** : les règles vérifient l'écriture différée dès qu'elle est armée. Au premier `publishLocation`, le nœud participant n'existe pas encore : `onDisconnect(ref).update({ isOnline: false })` seul serait refusé (`.validate` exige `uid`, et un nœud neuf doit porter `newData.uid === auth.uid`). L'écriture différée porte donc `uid` elle aussi.
+- **Promesse partagée libérée hors du `finally` (Anonymous Auth, 2026-11-30)** : dans `FirebaseAnonymousAuthService.ensureSignedIn`, la connexion en vol est libérée par `attempt.then(release, release)`, pas par un `finally` de la fonction asynchrone. Un `throw` synchrone avant le premier `await` exécuterait ce `finally` **avant** l'affectation de `this.pending`, et une promesse rejetée resterait en cache pour toujours (« Réessayer » bloqué).
+- **Un `.write` propre sur un enfant rouvre ce que le parent fermait (index `memberUids`, 2026-12-03)** : RTDB accorde une écriture dès qu'un `.write` du chemin l'accorde, du parent à l'enfant. En donnant à `meta/midpoint` son propre `.write`, la contrainte `hasChildren` de `meta/.write` ne protégeait plus d'une `meta` réduite au midpoint sur une session supprimée : il a fallu ajouter `meta/ownerUid` présent à la règle de l'enfant. Les conditions d'existence du parent se recopient dans l'enfant.
+- **Un nouveau nœud sous la session casse les anciennes règles (index `memberUids`, 2026-12-03)** : le `$other` refusé au niveau session rejette tout chemin inconnu. Un build qui écrit `memberUids` est donc refusé en bloc par les règles en ligne tant qu'elles ne sont pas redéployées ; l'ancien build est refusé par les nouvelles. Ordre : build installé, puis déploiement aussitôt (RUNBOOK).

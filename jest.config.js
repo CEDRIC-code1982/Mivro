@@ -32,7 +32,7 @@ module.exports = {
 
   // [ADDED] Ignore test helpers (not test suites)
   // [MODIFIED] helpers moved to src/test-utils/ (co-located tests migration)
-  testPathIgnorePatterns: ['/node_modules/', '<rootDir>/src/test-utils/'],
+  testPathIgnorePatterns: ['/node_modules/', '<rootDir>/src/test-utils/', '\\.rules\\.test\\.ts$'],
 
   // [ADDED] Setup file for RNTL matchers and global mocks
   // [MODIFIED] setupFilesAfterEnv — expect must be available for jest-native matchers

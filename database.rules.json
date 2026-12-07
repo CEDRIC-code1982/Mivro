@@ -4,9 +4,13 @@
     ".write": false,
     "sessions": {
       "$sessionId": {
+        ".read": "auth != null",
+        ".write": "auth != null && !newData.exists() && (!data.exists() || data.child('meta/ownerUid').val() === auth.uid)",
+        "$other": {
+          ".validate": false
+        },
         "meta": {
-          ".read": true,
-          ".write": true,
+          ".write": "auth != null && newData.hasChildren(['createdAt', 'expiresAt', 'ownerType', 'status', 'ownerUid']) && (!data.exists() || data.child('ownerUid').val() === auth.uid)",
           "createdAt": {
             ".validate": "newData.isNumber() && newData.val() >= 0 && (!data.exists() || data.val() === newData.val())"
           },
@@ -19,7 +23,12 @@
           "status": {
             ".validate": "newData.isString() && (newData.val() === 'open' || newData.val() === 'closed') && (!data.exists() || data.val() === newData.val())"
           },
+          "ownerUid": {
+            ".validate": "newData.isString() && (!data.exists() || data.val() === newData.val()) && (data.exists() || newData.val() === auth.uid)"
+          },
           "midpoint": {
+            ".write": "auth != null && root.child('sessions').child($sessionId).child('meta/ownerUid').exists() && (root.child('sessions').child($sessionId).child('meta/ownerUid').val() === auth.uid || (root.child('sessions').child($sessionId).child('memberUids').child(auth.uid).isString() && root.child('sessions').child($sessionId).child('members').child(root.child('sessions').child($sessionId).child('memberUids').child(auth.uid).val()).child('uid').val() === auth.uid))",
+            ".validate": "newData.hasChildren(['latitude', 'longitude'])",
             "latitude": {
               ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90"
             },
@@ -31,6 +40,7 @@
             }
           },
           "midpointRadius": {
+            ".write": "auth != null && root.child('sessions').child($sessionId).child('meta/ownerUid').exists() && (root.child('sessions').child($sessionId).child('meta/ownerUid').val() === auth.uid || (root.child('sessions').child($sessionId).child('memberUids').child(auth.uid).isString() && root.child('sessions').child($sessionId).child('members').child(root.child('sessions').child($sessionId).child('memberUids').child(auth.uid).val()).child('uid').val() === auth.uid))",
             ".validate": "newData.isNumber() && newData.val() >= 0"
           },
           "$other": {
@@ -39,8 +49,11 @@
         },
         "members": {
           "$memberId": {
-            ".read": true,
-            ".write": true,
+            ".write": "auth != null && ((data.exists() && data.child('uid').val() === auth.uid) || (!data.exists() && (!newData.exists() || newData.child('uid').val() === auth.uid)) || (!newData.exists() && root.child('sessions').child($sessionId).child('meta/ownerUid').val() === auth.uid))",
+            ".validate": "newData.hasChild('uid')",
+            "uid": {
+              ".validate": "newData.isString() && (!data.exists() || data.val() === newData.val())"
+            },
             "displayName": {
               ".validate": "newData.isString() && newData.val().length > 0"
             },
@@ -66,10 +79,19 @@
             }
           }
         },
+        "memberUids": {
+          "$uid": {
+            ".write": "auth != null && ($uid === auth.uid || (!newData.exists() && root.child('sessions').child($sessionId).child('meta/ownerUid').val() === auth.uid))",
+            ".validate": "newData.isString() && newData.val().length > 0 && !newData.val().contains('/') && newData.parent().parent().child('members').child(newData.val()).child('uid').val() === $uid"
+          }
+        },
         "participants": {
           "$participantId": {
-            ".read": true,
-            ".write": true,
+            ".write": "auth != null && ((data.exists() && data.child('uid').val() === auth.uid) || (!data.exists() && (!newData.exists() || newData.child('uid').val() === auth.uid)) || (!newData.exists() && root.child('sessions').child($sessionId).child('meta/ownerUid').val() === auth.uid))",
+            ".validate": "newData.hasChild('uid')",
+            "uid": {
+              ".validate": "newData.isString() && (!data.exists() || data.val() === newData.val())"
+            },
             "latitude": {
               ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90"
             },

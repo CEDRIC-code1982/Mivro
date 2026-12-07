@@ -63,10 +63,8 @@ jest.mock('@services/infra/storage/getEncryptionKey', () => ({
 // [ADDED] Mock di/container (DI bootstrap)
 // [MODIFIED] Added queryClient mock for QueryClientProvider
 jest.mock('@services/serviceContainer', () => {
-  const { QueryClient } = require('@tanstack/react-query');
-  const mockQueryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+  const { createTestQueryClient } = require('@test-utils/queryClientWrapper');
+  const mockQueryClient = createTestQueryClient();
   return {
     initContainer: jest.fn().mockReturnValue({
       storage: {},
@@ -129,9 +127,10 @@ test(
     render(<App />);
 
     // [MODIFIED] Waits for the async bootstrap to finish.
-    // MapScreen shows its EmptyState (session draft from the CreateSessionScreen mount)
+    // MapScreen shows its "no session" EmptyState: the draft created by the CreateSessionScreen
+    // mount is empty, and an empty session counts as no session.
     expect(
-      await screen.findByText('Calcul en attente', {}, { timeout: BOOTSTRAP_TIMEOUT_MS }),
+      await screen.findByText('Aucune session active', {}, { timeout: BOOTSTRAP_TIMEOUT_MS }),
     ).toBeOnTheScreen();
   },
   TEST_TIMEOUT_MS,

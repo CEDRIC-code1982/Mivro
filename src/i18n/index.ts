@@ -2,6 +2,7 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { getLocales } from 'react-native-localize';
+import { FALLBACK_LANGUAGE } from './currentLanguage'; // [ADDED] shared fallback language
 import biometricEn from './locales/en/biometric.json'; // [ADDED] F8
 import commonEn from './locales/en/common.json';
 import createEn from './locales/en/create.json';
@@ -54,9 +55,9 @@ const resources = {
 // [ADDED] Detect system language via react-native-localize
 const getDeviceLanguage = (): string => {
   const locales = getLocales();
-  const deviceLang = locales[0]?.languageCode ?? 'fr';
+  const deviceLang = locales[0]?.languageCode ?? FALLBACK_LANGUAGE;
   // [ADDED] Only support fr/en, fallback to fr
-  return deviceLang === 'en' ? 'en' : 'fr';
+  return deviceLang === 'en' ? 'en' : FALLBACK_LANGUAGE;
 };
 
 /**
@@ -71,7 +72,7 @@ const getDeviceLanguage = (): string => {
 i18n.use(initReactI18next).init({
   resources,
   lng: getDeviceLanguage(),
-  fallbackLng: 'fr',
+  fallbackLng: FALLBACK_LANGUAGE,
   // [MODIFIED] Added navigation, sessions, create namespaces
   ns: [
     'biometric', // [ADDED] F8

@@ -1,26 +1,24 @@
 /**
  * @file navigation.test.tsx
- * @description Tests d'intégration légers de la navigation.
- *              Lightweight navigation integration tests.
+ * @description Lightweight navigation integration tests.
  *
- *              Vérifie que le RootNavigator affiche les 4 tabs
- *              et que MapScreen est l'écran par défaut.
  *              Verifies RootNavigator displays all 4 tabs
  *              and MapScreen is the default screen.
  *
  * @module navigations/navigation.integration.test
  */
 
-// [ADDED] Tests d'intégration navigation
+// [ADDED] Navigation integration tests
 import '@/i18n';
 import { NavigationContainer } from '@react-navigation/native';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'; // [ADDED]
+import { QueryClientProvider } from '@tanstack/react-query'; // [ADDED]
 import { render, screen } from '@testing-library/react-native';
 import React from 'react';
 import RootNavigator from '@navigations/RootNavigator';
 import { useSessionStore } from '@state/useSessionStore'; // [FIXED P0-7]
+import { createTestQueryClient } from '@test-utils/queryClientWrapper';
 
-// [MODIFIED] Mock getContainer pour useGeocodeQuery + getCurrentLocationUseCase + midpoint
+// [MODIFIED] Mock getContainer for useGeocodeQuery + getCurrentLocationUseCase + midpoint
 jest.mock('@services/serviceContainer', () => ({
   getContainer: jest.fn(() => ({
     searchAddressUseCase: { execute: jest.fn().mockResolvedValue([]) },
@@ -28,11 +26,6 @@ jest.mock('@services/serviceContainer', () => ({
     calculateMidpointUseCase: { execute: jest.fn() }, // [ADDED]
   })),
 }));
-
-// [ADDED] QueryClient de test pour les hooks TanStack Query
-const testQueryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false } },
-});
 
 // [ADDED] Mock @react-navigation/native — preserve NavigationContainer, mock native parts
 jest.mock('@react-navigation/native', () => {
@@ -71,9 +64,7 @@ jest.mock('@react-navigation/bottom-tabs', () => {
           View,
           { testID: `tab-screen-${name}` },
           ReactMock.createElement(Text, null, name),
-          // [ADDED] Rend l'icône de l'onglet dans ses deux états, sinon les
-          // callbacks tabBarIcon du navigator ne sont jamais invoqués.
-          // Renders the tab icon in both states, otherwise the navigator's
+          // [ADDED] Renders the tab icon in both states, otherwise the navigator's
           // tabBarIcon callbacks are never invoked.
           options?.tabBarIcon
             ? ReactMock.createElement(
@@ -112,7 +103,7 @@ jest.mock('@react-navigation/native-stack', () => {
   };
 });
 
-// [MODIFIED] Mock lucide-react-native — Proxy pour supporter toutes les icônes
+// [MODIFIED] Mock lucide-react-native — a Proxy, to support every icon
 jest.mock('lucide-react-native', () => {
   const ReactMock = require('react');
   const { View } = require('react-native');
@@ -134,21 +125,23 @@ describe('Navigation integration', () => {
   // ─── Default screen ───────────────────────────────────────
   it('displays MapScreen by default (first tab)', () => {
     render(
-      <QueryClientProvider client={testQueryClient}>
+      <QueryClientProvider client={createTestQueryClient()}>
         <NavigationContainer>
           <RootNavigator />
         </NavigationContainer>
       </QueryClientProvider>,
     );
 
-    // [MODIFIED] MapScreen shows EmptyState — session is draft (created by CreateSessionScreen mount)
-    expect(screen.getByText('Calcul en attente')).toBeOnTheScreen();
+    // [MODIFIED] MapScreen shows its "no session" EmptyState: the draft created by the
+    // CreateSessionScreen mount is empty, and an empty session counts as no session.
+    expect(screen.getByText('Aucune session active')).toBeOnTheScreen();
+    expect(screen.queryByText('Calcul en attente')).toBeNull();
   });
 
   // ─── 4 tabs rendered ─────────────────────────────────────
   it('renders all 4 tab screens', () => {
     render(
-      <QueryClientProvider client={testQueryClient}>
+      <QueryClientProvider client={createTestQueryClient()}>
         <NavigationContainer>
           <RootNavigator />
         </NavigationContainer>
@@ -161,10 +154,10 @@ describe('Navigation integration', () => {
     expect(screen.getByTestId('tab-screen-Profile')).toBeOnTheScreen();
   });
 
-  // ─── Icônes d'onglets (A11Y-003 : label sur chaque icône) ─
+  // ─── Tab icons (A11Y-003: a label on each icon) ───────────
   it('renders an accessible icon for each of the 4 tabs, focused and unfocused', () => {
     render(
-      <QueryClientProvider client={testQueryClient}>
+      <QueryClientProvider client={createTestQueryClient()}>
         <NavigationContainer>
           <RootNavigator />
         </NavigationContainer>
@@ -175,14 +168,14 @@ describe('Navigation integration', () => {
       expect(screen.getByTestId(`tab-icon-${tab}`)).toBeOnTheScreen();
     }
 
-    // Chaque icône est rendue 2 fois (focused + non focused) → 8 libellés.
+    // Each icon is rendered twice (focused + unfocused) → 8 labels.
     expect(screen.getAllByLabelText(/Carte|Sessions|Créer|Profil/)).toHaveLength(8);
   });
 
   // ─── Bottom tabs container ────────────────────────────────
   it('renders the bottom tabs navigator', () => {
     render(
-      <QueryClientProvider client={testQueryClient}>
+      <QueryClientProvider client={createTestQueryClient()}>
         <NavigationContainer>
           <RootNavigator />
         </NavigationContainer>
@@ -237,7 +230,7 @@ describe('Navigation integration', () => {
   // ─── Each screen displays its i18n title ──────────────────
   it('displays i18n titles for all screens', () => {
     render(
-      <QueryClientProvider client={testQueryClient}>
+      <QueryClientProvider client={createTestQueryClient()}>
         <NavigationContainer>
           <RootNavigator />
         </NavigationContainer>
@@ -245,9 +238,10 @@ describe('Navigation integration', () => {
     );
 
     // FR titles from locale files
-    // [MODIFIED] MapScreen shows EmptyState (session is draft from CreateSessionScreen mount)
+    // [MODIFIED] MapScreen shows its "no session" EmptyState (the draft created by the
+    // CreateSessionScreen mount is empty, which counts as no session)
     // Note: "Sessions" appears twice (route name + i18n title), so use getAllByText
-    expect(screen.getByText('Calcul en attente')).toBeOnTheScreen();
+    expect(screen.getByText('Aucune session active')).toBeOnTheScreen();
     expect(screen.getAllByText('Sessions').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('Créer une session')).toBeOnTheScreen();
     expect(screen.getByText('Profil')).toBeOnTheScreen();

@@ -1,42 +1,53 @@
 /**
  * @file FirebaseSessionShareService.ts
- * @description Implémentation ISessionShareService basée sur Firebase Realtime
- *              Database (@react-native-firebase/database, API modulaire v25),
- *              comme F4. Gère le ROSTER partagé (meta + membres) d'une session.
- *              ISessionShareService implementation based on Firebase Realtime
- *              Database (modular API v25), like F4. Manages a session's shared
- *              ROSTER (meta + members).
+ * @description ISessionShareService implementation based on Firebase Realtime
+ *              Database (@react-native-firebase/database, modular API v25),
+ *              like F4. Manages a session's shared ROSTER (meta + members).
  *
- *              Structure Firebase (étend F4 / extends F4) :
+ *              Firebase structure (extends F4):
  *              sessions/{sessionId}/
- *                meta/    { createdAt, expiresAt, ownerType, status, midpoint?, midpointRadius? }
- *                members/{memberId}/  { displayName, avatarId?, startLocation }
- *                participants/{participantId}/  ← positions live F4 (NON touchées ici)
+ *                meta/    { createdAt, expiresAt, ownerType, status, ownerUid, midpoint?, midpointRadius? }
+ *                members/{memberId}/  { uid, displayName, avatarId?, startLocation }
+ *                memberUids/{uid}     memberId  ← [ADDED] index of the guests who joined (ADR-019)
+ *                participants/{participantId}/  ← F4 live positions (NOT touched here)
  *
- *              Responsabilités / Responsibilities:
- *              - create : écrit meta + members (merge, ne touche pas participants)
- *              - join : ajoute un membre sous members/{memberId}
- *              - fetch / subscribe : lit meta + members, **valide via Zod** (TS-004)
- *              - updateMidpoint : met à jour meta/midpoint + meta/midpointRadius
- *              - delete : supprime tout le nœud sessions/{sessionId} (RGPD)
- *              - try/catch sur tous les I/O (ERR-001), mapping → SessionShareError
- *                typée, crashReporter, logs LOG-001
+ *              Responsibilities:
+ *              - [ADDED] every database access first waits for the anonymous identity
+ *                (`IAnonymousAuthService.ensureSignedIn`, lazy sign-in): the security rules only
+ *                let a signed-in client read or write, tie each member node to its `uid` and the
+ *                session to its `meta.ownerUid`
+ *              - create: writes meta (+ [ADDED] `ownerUid`) + members (+ [ADDED] `uid`), one
+ *                path per member (multi-path update, does not touch participants)
+ *              - join: adds a member (+ [ADDED] `uid`) under members/{memberId}, and
+ *                [ADDED] its `memberUids/{uid}` index entry in the same multi-path update
+ *              - fetch / subscribe: reads meta + members, **validates via Zod** (TS-004);
+ *                [ADDED] a subscription that fails afterwards calls its `onError` once
+ *              - updateMidpoint: updates meta/midpoint + meta/midpointRadius ([ADDED] the
+ *                rules accept it from the owner or an indexed member only, ADR-019)
+ *              - removeMember: removes members/{memberId} and [ADDED] the caller's
+ *                `memberUids/{uid}` entry (GDPR, best-effort, never rejects)
+ *              - delete: removes the whole sessions/{sessionId} node (GDPR);
+ *                [MODIFIED] rejects with `network` when offline (`.info/connected`)
+ *                or when the server does not answer within DELETE_SESSION_TIMEOUT_MS
+ *              - try/catch on every I/O (ERR-001), mapping → typed
+ *                SessionShareError, crashReporter, LOG-001 logs
  *
- *              ⚠️ RGPD : aucune coordonnée brute dans les logs (scrubbing).
+ *              ⚠️ GDPR: no raw coordinate in the logs (scrubbing), and no `uid`.
  *
- *              ⚠️ PRÉREQUIS (à fournir par Cédric — voir guides/realtime-setup) :
- *              projet Firebase + GoogleService-Info.plist (iOS) +
- *              google-services.json (Android). Sans ces fichiers, l'app lève à
- *              l'init Firebase ; le code ci-dessous est prêt dès leur ajout.
+ *              ⚠️ PREREQUISITE (to be provided by Cédric — see guides/realtime-setup):
+ *              Firebase project + GoogleService-Info.plist (iOS) +
+ *              google-services.json (Android). Without these files, the app
+ *              throws at Firebase init; the code below is ready as soon as they
+ *              are added.
  *
- *              firebase = adapter UNIQUEMENT : services/domain, features et
- *              components n'importent JAMAIS `@react-native-firebase`
- *              (règle de dépendance, vérifiée par npm run check:arch).
+ *              firebase = adapter ONLY: services/domain, features and
+ *              components NEVER import `@react-native-firebase`
+ *              (dependency rule, checked by npm run check:arch).
  *
  * @module services/infra/realtime/FirebaseSessionShareService
  */
 
-// [ADDED] F5 — Adapter FirebaseSessionShareService (API modulaire)
+// [ADDED] F5 — FirebaseSessionShareService adapter (modular API)
 import { getApp } from '@react-native-firebase/app';
 import { get, getDatabase, onValue, ref, remove, update } from '@react-native-firebase/database';
 import Config from 'react-native-config';
@@ -48,6 +59,10 @@ import {
   type SharedSessionMember,
   type SharedSessionOwnerType,
 } from '@entities/SharedSession';
+import {
+  AnonymousAuthError,
+  type IAnonymousAuthService,
+} from '@services/domain/auth/IAnonymousAuthService';
 import type { ICrashReporter } from '@services/domain/crash/ICrashReporter';
 import {
   SessionShareError,
@@ -55,58 +70,78 @@ import {
   type ISessionShareService,
   type SessionShareErrorCode,
   type SessionShareUnsubscribe,
+  type SharedSessionErrorHandler,
   type SharedSessionUpdateHandler,
 } from '@services/domain/sharing/ISessionShareService';
 
-/** Racine du nœud sessions / Sessions node root */
+/** Sessions node root */
 const SESSIONS_NODE = 'sessions';
-/** Sous-nœud meta / Meta sub-node */
+/** Meta sub-node */
 const META_NODE = 'meta';
-/** Sous-nœud members / Members sub-node */
+/** Members sub-node */
 const MEMBERS_NODE = 'members';
+/** [ADDED] Index of the members' uids (`memberUids/{uid}` = memberId, ADR-019) */
+const MEMBER_UIDS_NODE = 'memberUids';
+/** RTDB special path holding the client's connection state (boolean) */
+const CONNECTED_INFO_PATH = '.info/connected';
+/**
+ * [ADDED] Maximum wait for the server to acknowledge a session deletion. Offline (or on a stalled
+ * connection), RTDB queues `remove()` and its promise never settles: past this delay the deletion
+ * is reported as a `network` failure so the UI can leave its loading state.
+ */
+export const DELETE_SESSION_TIMEOUT_MS = 15_000;
 
 /**
- * Implémentation Firebase du port ISessionShareService.
  * Firebase implementation of the ISessionShareService port.
  *
- * @param crashReporter - Crash reporter optionnel (Sentry) / Optional crash reporter
+ * @param authService - [ADDED] Anonymous identity, awaited before every database access
+ * @param crashReporter - Optional crash reporter (Sentry)
  *
  * @example
- *   const service = new FirebaseSessionShareService(crashReporter);
+ *   const service = new FirebaseSessionShareService(authService, crashReporter);
  *   const { link } = await service.createSharedSession(session, 'guest');
  */
 export class FirebaseSessionShareService implements ISessionShareService {
-  constructor(private readonly crashReporter?: ICrashReporter) {}
+  // [MODIFIED] Anonymous Auth — the identity service is injected first (required dependency).
+  constructor(
+    private readonly authService: IAnonymousAuthService,
+    private readonly crashReporter?: ICrashReporter,
+  ) {}
 
   /**
-   * Publie la session courante (meta + members) sur Firebase.
    * Publishes the current session (meta + members) to Firebase.
    *
-   * @param session - Session partagée à publier / Shared session to publish
-   * @param ownerType - Type de propriétaire / Owner type
-   * @returns Identifiant, lien profond et date d'expiration / Identifier, deep link and expiration
-   * @throws {SessionShareError} Si la publication échoue / If the publish fails
+   * @param session - Shared session to publish
+   * @param ownerType - Owner type
+   * @returns Identifier, deep link and expiration date
+   * @throws {SessionShareError} If the publish fails
    */
   async createSharedSession(
     session: SharedSession,
     ownerType: SharedSessionOwnerType,
   ): Promise<CreateSharedSessionResult> {
     try {
+      // [ADDED] Anonymous Auth — the creator's uid becomes the session owner (meta.ownerUid) and
+      // stamps every member written here, the owner's friends included (they have no app).
+      const uid = await this.authService.ensureSignedIn();
       const sessionId = session.sessionId;
 
-      // members → objet indexé par memberId (clé Firebase).
-      const membersObject: Record<string, unknown> = {};
+      // [MODIFIED] Anonymous Auth — one path per member (`members/{memberId}`) instead of a
+      // single `members` object: RTDB grants a write only through a `.write` rule at the written
+      // path or above, and `members` itself has none (only `members/$memberId` does). The
+      // session level no longer grants creation (only the owner's deletion), so writing the
+      // whole `members` object would be refused.
+      const updates: Record<string, unknown> = {
+        // ownerUid set last: it overrides any value carried by the input meta.
+        [META_NODE]: { ...session.meta, ownerType, ownerUid: uid },
+      };
       for (const member of session.members) {
-        membersObject[member.memberId] = this.serializeMember(member);
+        updates[`${MEMBERS_NODE}/${member.memberId}`] = this.serializeMember(member, uid);
       }
 
-      // Écriture mergée : meta + members. NE touche PAS au sous-nœud
-      // participants (positions live F4) — update() ne remplace que les clés
-      // fournies au niveau du nœud session.
-      await update(ref(this.db(), this.sessionPath(sessionId)), {
-        [META_NODE]: { ...session.meta, ownerType },
-        [MEMBERS_NODE]: membersObject,
-      });
+      // Atomic multi-path write: meta + each member. Does NOT touch the participants sub-node
+      // (F4 live positions) — update() only replaces the paths provided.
+      await update(ref(this.db(), this.sessionPath(sessionId)), updates);
 
       console.log(
         `[INFO][FirebaseSessionShareService][createSharedSession][?][${this.timestamp()}] ` +
@@ -126,17 +161,24 @@ export class FirebaseSessionShareService implements ISessionShareService {
   }
 
   /**
-   * Ajoute un membre (point de départ) à la session partagée.
    * Adds a member (start point) to the shared session.
    *
-   * @param sessionId - Identifiant de la session / Session identifier
-   * @param member - Membre à ajouter / Member to add
-   * @throws {SessionShareError} Si l'ajout échoue / If the add fails
+   * @param sessionId - Session identifier
+   * @param member - Member to add
+   * @throws {SessionShareError} If the add fails
    */
   async joinSharedSession(sessionId: string, member: SharedSessionMember): Promise<void> {
     try {
-      const memberRef = ref(this.db(), this.memberPath(sessionId, member.memberId));
-      await update(memberRef, this.serializeMember(member));
+      // [ADDED] Anonymous Auth — the joining member's node is tied to its own uid.
+      const uid = await this.authService.ensureSignedIn();
+      // [MODIFIED] `memberUids` index (ADR-019) — the member node and its index entry
+      // (`memberUids/{uid}` = memberId) go in one multi-path update: the rules accept the entry
+      // only if the member node it names carries the same uid, and only an indexed member (or
+      // the owner) may then update the midpoint.
+      await update(ref(this.db(), this.sessionPath(sessionId)), {
+        [`${MEMBERS_NODE}/${member.memberId}`]: this.serializeMember(member, uid),
+        [`${MEMBER_UIDS_NODE}/${uid}`]: member.memberId,
+      });
 
       console.log(
         `[INFO][FirebaseSessionShareService][joinSharedSession][?][${this.timestamp()}] ` +
@@ -150,15 +192,16 @@ export class FirebaseSessionShareService implements ISessionShareService {
   }
 
   /**
-   * Lit une fois l'état courant d'une session partagée.
    * Reads the current state of a shared session once.
    *
-   * @param sessionId - Identifiant de la session / Session identifier
-   * @returns Session partagée validée, ou null si absente / Validated shared session, or null
-   * @throws {SessionShareError} Si la lecture échoue / If the read fails
+   * @param sessionId - Session identifier
+   * @returns Validated shared session, or null if absent
+   * @throws {SessionShareError} If the read fails
    */
   async fetchSharedSession(sessionId: string): Promise<SharedSession | null> {
     try {
+      // [ADDED] Anonymous Auth — reads are reserved to signed-in clients.
+      await this.authService.ensureSignedIn();
       const snapshot = await get(ref(this.db(), this.sessionPath(sessionId)));
       const parsed = this.parseSession(sessionId, snapshot.val());
 
@@ -176,68 +219,113 @@ export class FirebaseSessionShareService implements ISessionShareService {
   }
 
   /**
-   * S'abonne aux changements (meta + members) d'une session partagée.
    * Subscribes to a shared session's changes (meta + members).
    *
-   * @param sessionId - Identifiant de la session / Session identifier
-   * @param onUpdate - Handler appelé à chaque changement / Handler called on each change
-   * @returns Fonction de désabonnement / Unsubscribe function
-   * @throws {SessionShareError} Si l'abonnement ne peut être établi / If the subscription fails
+   * [MODIFIED] A failure after this method has returned (anonymous sign-in refused, listener
+   * cancelled by the server, listener that could not be attached) is mapped, logged, reported to
+   * the crash reporter and passed to `onError`: once per subscription, and never after
+   * unsubscribing. No new attempt is made here.
+   *
+   * @param sessionId - Session identifier
+   * @param onUpdate - Handler called on each change
+   * @param onError - [ADDED] Optional handler called once if the subscription fails afterwards
+   * @returns Unsubscribe function
+   * @throws {SessionShareError} If the subscription cannot be established
    */
   subscribeToSharedSession(
     sessionId: string,
     onUpdate: SharedSessionUpdateHandler,
+    onError?: SharedSessionErrorHandler,
   ): SessionShareUnsubscribe {
+    // [MODIFIED] Anonymous Auth: the database reference is built synchronously (a missing
+    // Firebase configuration still throws here), but the listener is only attached once the
+    // anonymous identity is available. Unsubscribing before that cancels the pending attachment;
+    // a sign-in failure goes through the same path as a subscription refused by Firebase (mapped
+    // to `auth_unavailable`, logged, reported, passed to `onError`).
+    let sessionRef: ReturnType<typeof ref>;
     try {
-      const sessionRef = ref(this.db(), this.sessionPath(sessionId));
-
-      const unsubscribe = onValue(
-        sessionRef,
-        (snapshot) => {
-          // Données externes → validation Zod stricte (TS-004)
-          onUpdate(this.parseSession(sessionId, snapshot.val()));
-        },
-        (error) => {
-          const mapped = this.mapError(error, 'subscribeToSharedSession');
-          this.report(mapped);
-        },
-      );
-
-      console.log(
-        `[INFO][FirebaseSessionShareService][subscribeToSharedSession][?][${this.timestamp()}] ` +
-          'Subscribed to shared session',
-      );
-
-      return () => {
-        unsubscribe();
-        console.log(
-          `[INFO][FirebaseSessionShareService][subscribeToSharedSession][?][${this.timestamp()}] ` +
-            'Unsubscribed from shared session',
-        );
-      };
+      sessionRef = ref(this.db(), this.sessionPath(sessionId));
     } catch (error: unknown) {
       throw this.mapError(error, 'subscribeToSharedSession');
     }
+
+    let cancelled = false;
+    let failed = false;
+    let detach: (() => void) | null = null;
+
+    // [ADDED] "Abonnement dont la connexion anonyme échoue": the failure used to be reported only,
+    // and the screen kept waiting for updates that would never come. It is now passed to
+    // `onError` too, once per subscription (a listener cancelled by the server is dead, nothing
+    // follows), and dropped once the caller has unsubscribed. Still reported once, as before.
+    const fail = (error: unknown): void => {
+      if (cancelled || failed) {
+        return;
+      }
+      failed = true;
+      const mapped = this.mapError(error, 'subscribeToSharedSession');
+      this.report(mapped);
+      onError?.(mapped);
+    };
+
+    const attach = (): void => {
+      if (cancelled) {
+        return;
+      }
+      try {
+        detach = onValue(
+          sessionRef,
+          (snapshot) => {
+            // External data → strict Zod validation (TS-004)
+            onUpdate(this.parseSession(sessionId, snapshot.val()));
+          },
+          (error) => {
+            // cancelCallback: listener refused or cut by the server (e.g. permission_denied)
+            fail(error);
+          },
+        );
+        console.log(
+          `[INFO][FirebaseSessionShareService][subscribeToSharedSession][?][${this.timestamp()}] ` +
+            'Subscribed to shared session',
+        );
+      } catch (error: unknown) {
+        fail(error);
+      }
+    };
+
+    this.authService.ensureSignedIn().then(attach, fail);
+
+    return () => {
+      cancelled = true;
+      if (detach !== null) {
+        detach();
+        detach = null;
+      }
+      console.log(
+        `[INFO][FirebaseSessionShareService][subscribeToSharedSession][?][${this.timestamp()}] ` +
+          'Unsubscribed from shared session',
+      );
+    };
   }
 
   /**
-   * Met à jour le midpoint recalculé dans la meta.
    * Updates the recomputed midpoint in the meta.
    *
-   * @param sessionId - Identifiant de la session / Session identifier
-   * @param midpoint - Coordonnées du midpoint / Midpoint coordinates
-   * @param radius - Rayon de zone en mètres / Zone radius in meters
-   * @throws {SessionShareError} Si la mise à jour échoue / If the update fails
+   * @param sessionId - Session identifier
+   * @param midpoint - Midpoint coordinates
+   * @param radius - Zone radius in meters
+   * @throws {SessionShareError} If the update fails
    */
   async updateMidpoint(sessionId: string, midpoint: Coordinates, radius: number): Promise<void> {
     try {
+      // [ADDED] Anonymous Auth — meta writes are reserved to signed-in clients.
+      await this.authService.ensureSignedIn();
       const metaRef = ref(this.db(), this.metaPath(sessionId));
       await update(metaRef, {
         midpoint: { latitude: midpoint.latitude, longitude: midpoint.longitude },
         midpointRadius: radius,
       });
 
-      // ⚠️ RGPD : log SANS coordonnées brutes
+      // ⚠️ GDPR: log WITHOUT raw coordinates
       console.log(
         `[INFO][FirebaseSessionShareService][updateMidpoint][?][${this.timestamp()}] ` +
           `Midpoint updated | radius: ${Math.round(radius)}m`,
@@ -250,15 +338,84 @@ export class FirebaseSessionShareService implements ISessionShareService {
   }
 
   /**
-   * Supprime toute la session partagée (RGPD — fin de session).
+   * Removes one member node (members/{memberId}) from the shared session
+   * (GDPR: the member's start point is an exact address).
+   *
+   * Best-effort, **never rejects** (port contract): on failure the error is
+   * mapped, logged and reported to the crash reporter, then swallowed.
+   * Removing an absent node is a no-op on RTDB (idempotent). [MODIFIED] The
+   * `members/$memberId` rule allows this removal to the client whose uid is
+   * stored in the node (the member who just wrote it) and to the owner.
+   * [MODIFIED] Also removes the caller's `memberUids/{uid}` index entry (ADR-019).
+   *
+   * @param sessionId - Session identifier
+   * @param memberId - Member identifier
+   * @returns A promise that always resolves
+   */
+  async removeMember(sessionId: string, memberId: string): Promise<void> {
+    try {
+      // [ADDED] Anonymous Auth — a sign-in failure is swallowed below like any other failure.
+      const uid = await this.authService.ensureSignedIn();
+      // [MODIFIED] `memberUids` index (ADR-019) — the member node and the caller's index entry go
+      // in one multi-path update, so that the index never outlives the member it names. The
+      // entry is keyed by the caller's uid: when this uid joined twice, it now names the newer
+      // member, and removing the older one also removes the entry (accepted, ADR-019).
+      await update(ref(this.db(), this.sessionPath(sessionId)), {
+        [`${MEMBERS_NODE}/${memberId}`]: null,
+        [`${MEMBER_UIDS_NODE}/${uid}`]: null,
+      });
+      console.log(
+        `[INFO][FirebaseSessionShareService][removeMember][?][${this.timestamp()}] ` +
+          'Member removed from shared session (GDPR)',
+      );
+    } catch (error: unknown) {
+      const mapped = this.mapError(error, 'removeMember');
+      // Cleanup must never break the caller's flow: log + report without throwing.
+      console.warn(
+        `[WARN][FirebaseSessionShareService][removeMember][?][${this.timestamp()}] ` +
+          `Failed to remove member (best-effort) | code: ${mapped.code}`,
+      );
+      try {
+        this.report(mapped);
+      } catch {
+        // Reporting must not make removeMember reject: the port promises that
+        // removeMember never rejects, so a crash reporter failure is swallowed.
+      }
+    }
+  }
+
+  /**
    * Deletes the whole shared session (GDPR — end of session).
    *
-   * @param sessionId - Identifiant de la session / Session identifier
-   * @throws {SessionShareError} Si la suppression échoue durablement / If removal fails
+   * [FIXED] Offline, RTDB queues `remove()` and its promise never settles. The connection state is
+   * read first (`.info/connected`): offline, the deletion is rejected right away with `network`,
+   * without queueing anything. Online, `remove()` races against {@link DELETE_SESSION_TIMEOUT_MS};
+   * past that delay it is rejected with `network` too (the removal may still be applied later, see
+   * the port's TSDoc).
+   *
+   * @param sessionId - Session identifier
+   * @throws {SessionShareError} `network` when offline or after the timeout, or the mapped
+   *         Firebase error if the removal fails
    */
   async deleteSharedSession(sessionId: string): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await remove(ref(this.db(), this.sessionPath(sessionId)));
+      // [ADDED] Anonymous Auth — the rules only let the owner (meta.ownerUid) delete the session.
+      await this.authService.ensureSignedIn();
+      const db = this.db();
+      // One-shot read: RNFirebase whitelists `.info/connected` as a ref path, and `get` is a single
+      // `once('value')` on it, which returns the client's current connection state.
+      const connected = await get(ref(db, CONNECTED_INFO_PATH));
+      if (connected.val() !== true) {
+        throw new SessionShareError('Offline, shared session not deleted', 'network');
+      }
+
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new SessionShareError('Shared session deletion timed out', 'network'));
+        }, DELETE_SESSION_TIMEOUT_MS);
+      });
+      await Promise.race([remove(ref(db, this.sessionPath(sessionId))), timeout]);
       console.log(
         `[INFO][FirebaseSessionShareService][deleteSharedSession][?][${this.timestamp()}] ` +
           'Shared session removed (GDPR)',
@@ -267,18 +424,25 @@ export class FirebaseSessionShareService implements ISessionShareService {
       const mapped = this.mapError(error, 'deleteSharedSession');
       this.report(mapped);
       throw mapped;
+    } finally {
+      // Cleared on every path: success, Firebase failure, offline and timeout.
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
     }
   }
 
   /**
-   * Sérialise un membre pour Firebase (sans memberId, qui est la clé).
    * Serializes a member for Firebase (without memberId, which is the key).
    *
-   * @param member - Membre à sérialiser / Member to serialize
-   * @returns Objet Firebase / Firebase object
+   * @param member - Member to serialize
+   * @param uid - [ADDED] uid of the writing client, immutable owner of the node (rules); any
+   *              `uid` carried by the input member is ignored
+   * @returns Firebase object
    */
-  private serializeMember(member: SharedSessionMember): Record<string, unknown> {
+  private serializeMember(member: SharedSessionMember, uid: string): Record<string, unknown> {
     return {
+      uid,
       displayName: member.displayName,
       ...(member.avatarId !== undefined && { avatarId: member.avatarId }),
       startLocation: {
@@ -290,29 +454,26 @@ export class FirebaseSessionShareService implements ISessionShareService {
   }
 
   /**
-   * Valide et mappe le contenu brut d'un nœud session en SharedSession.
    * Validates and maps a raw session node's content into a SharedSession.
    *
-   * Le memberId (clé Firebase) est ré-injecté dans chaque membre avant
-   * validation Zod (TS-004). Retourne null si le nœud est absent.
    * The memberId (Firebase key) is re-injected into each member before Zod
-   * validation. Returns null if the node is absent.
+   * validation (TS-004). Returns null if the node is absent.
    *
-   * @param sessionId - Identifiant de la session / Session identifier
-   * @param raw - Valeur brute du snapshot (inconnue) / Raw snapshot value (unknown)
-   * @returns Session partagée validée, ou null / Validated shared session, or null
-   * @throws {SessionShareError} Code `invalid_data` si la meta est invalide / If meta invalid
+   * @param sessionId - Session identifier
+   * @param raw - Raw snapshot value (unknown)
+   * @returns Validated shared session, or null
+   * @throws {SessionShareError} Code `invalid_data` if the meta is invalid
    */
   private parseSession(sessionId: string, raw: unknown): SharedSession | null {
     if (raw === null || typeof raw !== 'object') {
       return null;
     }
 
-    // Cast justifié : la garde ci-dessus a écarté null et les non-objets. Les
-    // valeurs lues ensuite passent par un schéma Zod avant tout usage (TS-004).
+    // Justified cast: the guard above ruled out null and non-objects. The
+    // values read next go through a Zod schema before any use (TS-004).
     const node = raw as Record<string, unknown>;
-    // Une session sans meta n'est pas une session partagée valide (peut n'avoir
-    // que `participants` F4) → on la considère absente côté partage.
+    // A session without meta is not a valid shared session (it may only have
+    // F4 `participants`) → it is considered absent on the sharing side.
     if (node[META_NODE] === undefined || node[META_NODE] === null) {
       return null;
     }
@@ -320,12 +481,12 @@ export class FirebaseSessionShareService implements ISessionShareService {
     const membersRaw = node[MEMBERS_NODE];
     const members: Array<Record<string, unknown>> = [];
     if (membersRaw !== null && typeof membersRaw === 'object') {
-      // Cast justifié : membersRaw vient d'être gardé comme objet non nul ;
-      // Firebase stocke les membres en dictionnaire indexé par memberId.
+      // Justified cast: membersRaw has just been guarded as a non-null object;
+      // Firebase stores members as a dictionary keyed by memberId.
       for (const [memberId, value] of Object.entries(membersRaw as Record<string, unknown>)) {
         if (value !== null && typeof value === 'object') {
-          // Cast justifié : value gardé comme objet non nul juste au-dessus ; la
-          // forme réelle est validée par le schéma Zod plus bas (TS-004).
+          // Justified cast: value guarded as a non-null object just above; the
+          // actual shape is validated by the Zod schema below (TS-004).
           members.push({ memberId, ...(value as Record<string, unknown>) });
         }
       }
@@ -351,15 +512,13 @@ export class FirebaseSessionShareService implements ISessionShareService {
   }
 
   /**
-   * Récupère l'instance Database (lève si Firebase non configuré).
    * Gets the Database instance (throws if Firebase not configured).
    *
-   * Cible explicitement l'instance RTDB via son URL (`FIREBASE_DATABASE_URL`,
-   * région europe-west1) ; fallback sans URL si absente (tests/CI). Cf. F4.
-   * Explicitly targets the RTDB instance via its URL; falls back without URL
-   * when absent (tests/CI). See F4.
+   * Explicitly targets the RTDB instance via its URL (`FIREBASE_DATABASE_URL`,
+   * europe-west1 region); falls back without URL when absent (tests/CI).
+   * See F4.
    *
-   * @returns Instance Database / Database instance
+   * @returns Database instance
    */
   private db(): ReturnType<typeof getDatabase> {
     const url = Config.FIREBASE_DATABASE_URL;
@@ -370,46 +529,31 @@ export class FirebaseSessionShareService implements ISessionShareService {
   }
 
   /**
-   * Chemin du nœud d'une session.
    * Path of a session node.
    *
-   * @param sessionId - Identifiant de la session / Session identifier
-   * @returns Chemin Firebase / Firebase path
+   * @param sessionId - Session identifier
+   * @returns Firebase path
    */
   private sessionPath(sessionId: string): string {
     return `${SESSIONS_NODE}/${sessionId}`;
   }
 
   /**
-   * Chemin du nœud meta d'une session.
    * Path of a session's meta node.
    *
-   * @param sessionId - Identifiant de la session / Session identifier
-   * @returns Chemin Firebase / Firebase path
+   * @param sessionId - Session identifier
+   * @returns Firebase path
    */
   private metaPath(sessionId: string): string {
     return `${this.sessionPath(sessionId)}/${META_NODE}`;
   }
 
   /**
-   * Chemin du nœud d'un membre.
-   * Path of a member node.
-   *
-   * @param sessionId - Identifiant de la session / Session identifier
-   * @param memberId - Identifiant du membre / Member identifier
-   * @returns Chemin Firebase / Firebase path
-   */
-  private memberPath(sessionId: string, memberId: string): string {
-    return `${this.sessionPath(sessionId)}/${MEMBERS_NODE}/${memberId}`;
-  }
-
-  /**
-   * Mappe une erreur Firebase / inconnue en SessionShareError typé.
    * Maps a Firebase / unknown error to a typed SessionShareError.
    *
-   * @param error - Erreur originale / Original error
-   * @param fn - Nom de la fonction appelante (pour le log) / Calling function name
-   * @returns SessionShareError typé / Typed SessionShareError
+   * @param error - Original error
+   * @param fn - Calling function name (for the log)
+   * @returns Typed SessionShareError
    */
   private mapError(error: unknown, fn: string): SessionShareError {
     if (error instanceof SessionShareError) {
@@ -419,7 +563,11 @@ export class FirebaseSessionShareService implements ISessionShareService {
     const lower = message.toLowerCase();
 
     let code: SessionShareErrorCode = 'unknown';
-    if (lower.includes('permission') || lower.includes('denied')) {
+    if (error instanceof AnonymousAuthError) {
+      // [ADDED] Anonymous Auth — checked first: a sign-in failure may carry "network" in its
+      // cause, it must still surface as an identity failure.
+      code = 'auth_unavailable';
+    } else if (lower.includes('permission') || lower.includes('denied')) {
       code = 'permission_denied';
     } else if (
       lower.includes('network') ||
@@ -444,12 +592,17 @@ export class FirebaseSessionShareService implements ISessionShareService {
   }
 
   /**
-   * Reporte une erreur au crash reporter (tag feature: share).
    * Reports an error to the crash reporter (tag feature: share).
    *
-   * @param error - Erreur typée à reporter / Typed error to report
+   * [ADDED] Anonymous Auth: `auth_unavailable` is not reported again, the identity adapter has
+   * already reported the sign-in failure.
+   *
+   * @param error - Typed error to report
    */
   private report(error: SessionShareError): void {
+    if (error.code === 'auth_unavailable') {
+      return;
+    }
     this.crashReporter?.captureException(error, {
       tags: { feature: 'share' },
       extra: { code: error.code },
@@ -457,10 +610,9 @@ export class FirebaseSessionShareService implements ISessionShareService {
   }
 
   /**
-   * Génère un timestamp HH:mm:ss pour le logging (LOG-001).
    * Generates an HH:mm:ss timestamp for logging (LOG-001).
    *
-   * @returns Timestamp formaté / Formatted timestamp
+   * @returns Formatted timestamp
    */
   private timestamp(): string {
     return new Date().toISOString().slice(11, 19);

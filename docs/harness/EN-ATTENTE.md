@@ -33,6 +33,10 @@ ne garde plus que les limites et faux positifs connus, assumés par décision de
 « fermer par refus » plutôt que modéliser, et nommer ce qui reste. Une limite qu'on décide de
 fermer redevient une entrée à appliquer.
 
+**2026-11-19 : une entrée appliquée le jour même (ancien §8, J-067).** Elle étendait le test de
+contraste, fichier du harness, aux nouveaux tokens des marqueurs live. Il n'y a de nouveau plus
+d'entrée à appliquer.
+
 ## Appliqué
 
 L'ancien §1 (contrôle positif de la sonde réseau) est appliqué au lot 2 du chantier, le
@@ -56,6 +60,13 @@ connue seulement à l'exécution est refusée dans les deux modes. Faux positif 
 Au lot E (2026-11-05), les écrivains de code inline nommés en limite au §6 sont fermés, avec la
 variante trouvée par la 1re revue du lot E (Perl sans parenthèses). Celles de la 2e revue restent
 ouvertes : §6, « Restent ouvertes » (J-063).
+
+L'ancien §8 (contraste des marqueurs live sur les tuiles de carte, J-067) est appliqué le
+2026-11-19 en session déverrouillée : douze paires `map.live*` dans `src/theme/contrast.test.ts`
+(deux tokens × deux tuiles, plus deux paires de remplissage, par thème) et un test de complétude
+qui exige une paire par tuile pour chaque token `map.*` non décoratif, et une paire avec son
+avant-plan pour chaque `*Fill`. 103 tests verts ; le test de complétude rougit quand on retire, une
+à une, chacune des cinq lignes `push` de la section 5.
 
 ## Limites connues, assumées
 
