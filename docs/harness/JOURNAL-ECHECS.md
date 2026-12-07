@@ -89,6 +89,7 @@
 | J-072 | `publishLocation` refusé : `onDisconnect` armé sur un nœud absent      | RÉSOLU  |
 | J-073 | Plage d'ADR périmée dans `CLAUDE.md`, hors de `docclaims`              | RÉSOLU  |
 | J-074 | `harness-guard` bloqué au démarrage par GitHub (`pull_request_target`) | RÉSOLU  |
+| J-075 | `battery` relancé par un label et doublé à chaque push d'une PR        | RÉSOLU  |
 
 ---
 
@@ -3409,3 +3410,49 @@ finit en « Startup failure » ne se contourne pas par `--admin` ni par un chang
 déclencheur : on lit le message de GitHub et on corrige la configuration du dépôt. La politique
 `allow-harness-guard` fait désormais partie de la configuration du harness, au même titre que la
 ruleset : à vérifier si `harness-guard` cesse de démarrer.
+
+## J-075 — `battery` relancé par un label et doublé à chaque push d'une PR
+
+**Date** : 2026-12-07 · **Statut** : RÉSOLU (déclencheurs de `check.yml` resserrés le 2026-12-07, EN-ATTENTE §9)
+
+**Observé.** Sur la PR #12 (`docs/finitions-docs-obsoletes`), le 2026-12-07 :
+
+- chaque push lançait `check` deux fois, `battery (push)` (12 min 54 s) et
+  `battery (pull_request)` (10 min 16 s), sur le même commit ;
+- le retrait puis la pose du label `harness-change`, exigés par `harness-guard` après le push
+  (J-042), ont relancé un run `check` complet (« check #81 … labeled »), alors que seul
+  `harness-guard` avait besoin de l'événement. Le groupe `concurrency` avec
+  `cancel-in-progress: true` annule en plus le run en cours de la même PR.
+
+L'onglet Actions affichait ainsi trois ou quatre lignes par push au lieu de deux.
+
+**Cause.** Les déclencheurs de `check.yml`, posés avec le harness v2 (715fa88, 2026-10-05) :
+`push` sur `branches: ['**']`, et `pull_request` avec `types: [opened, synchronize, reopened,
+labeled, unlabeled]`. Aucun job de `check.yml` ne lit les labels : le label `harness-change` ne
+concerne que `harness-guard.yml`, qui écoute ses propres événements `labeled` et `unlabeled`.
+Le run `push` d'une branche de travail fait le même travail que son run `pull_request` : le
+calcul de plage prend `github.event.before` au lieu de la base de la PR, et le run de la PR
+suffit aux checks requis par la ruleset `protect-develop-main`. Aucun capteur ne mesure le coût de
+la CI : ni le self-test ni `check` ne regardent les déclencheurs de `check.yml`.
+
+**Correctif.** `check.yml` modifié en session `MIVRO_HARNESS_UNLOCK=1` (EN-ATTENTE §9, appliqué
+le 2026-12-07), puis `npm run harness:relock` par Cédric :
+
+- `push` limité à `branches: [develop, main]`, pour garder un run sur le résultat de chaque
+  fusion ;
+- `pull_request` limité à `types: [opened, synchronize, reopened]`.
+
+Une branche de travail est jugée par le run de sa PR. Une branche sans PR n'a plus de CI : le
+pre-push local exécute la même étape `push` de `scripts/sensors.sh` sur la plage poussée, mais pas
+le reste du run `check` (self-test `check:harness`, sonde J-051, gitleaks), et il tolère les
+abstentions que la CI refuse (`MIVRO_NO_ABSTAIN=1`). Ces contrôles ne tournent donc qu'à
+l'ouverture de la PR, ce qui suffit : `develop` et `main` n'acceptent rien sans PR. Le commentaire
+de `check.yml` (« covered by the pre-push hook ») est à préciser dans ce sens à la prochaine
+session déverrouillée.
+`harness-guard.yml` n'est pas touché : ses déclencheurs `labeled`, `unlabeled` et `edited` sont
+ceux qui portent l'approbation de Cédric (J-042).
+
+**Règle proposée (à appliquer par Cédric).** Ajouter au self-test, à côté des vérifications
+J-036 sur `harness-guard.yml` : `check.yml` ne doit pas écouter `labeled` ni `unlabeled`, et son
+déclencheur `push` ne doit pas porter sur `'**'`. Une réintroduction rougit alors
+`check:harness` au lieu de ne se voir que dans l'onglet Actions.
