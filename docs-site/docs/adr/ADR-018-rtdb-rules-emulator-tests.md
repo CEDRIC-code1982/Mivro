@@ -38,6 +38,8 @@ demo-mivro "jest -c jest.rules.config.js --runInBand"`. Projet `demo-` : l'émul
    `databaseRules.rules.test.ts` (évaluation, sur l'émulateur). La seconde reproduit les écritures
    réelles des adapters et fige les comportements connus, y compris les trous documentés (un
    inconnu connecté peut déplacer le midpoint : lot `memberUids`).
+   _Mise à jour du 2026-12-04 : le lot `memberUids` a fermé ces trous (ADR-019) ; les tests
+   correspondants sont passés en `assertFails`._
 
 ## Raisons
 
@@ -49,7 +51,7 @@ demo-mivro "jest -c jest.rules.config.js --runInBand"`. Projet `demo-` : l'émul
   règles parlent au vrai SDK JS, en Node.
 - **Comportements connus figés** : quand le lot `memberUids` durcira les règles, le test du trou
   passera de `assertSucceeds` à `assertFails`. Le changement de comportement se verra donc dans le
-  diff.
+  diff. _Mise à jour du 2026-12-04 : c'est ce qui s'est passé avec ADR-019._
 
 ## Compromis
 

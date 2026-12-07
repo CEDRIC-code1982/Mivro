@@ -33,6 +33,36 @@ fichier de la liste rend le verrou rouge, en local comme en CI, et `harness-guar
    suppression. `develop` est la branche par défaut, car `harness-guard` tourne sur
    `pull_request_target`, qui lit le workflow de la branche par défaut. Le label `harness-change`
    existe (il a servi sur la PR #4).
+6. ~~**Autoriser `pull_request_target`**~~ : fait le 2026-12-07 (J-074). Depuis le 2026-12-02,
+   GitHub bloque cet événement par défaut sur les dépôts publics : `harness-guard` finissait en
+   « Startup failure », sans démarrer. La politique Actions `allow-harness-guard` du dépôt
+   l'autorise **pour le seul** `.github/workflows/harness-guard.yml`. Elle vit dans les réglages
+   GitHub (Settings → Actions → Policies), pas dans le code. Ne pas l'étendre à tous les workflows :
+   la règle est une liste d'autorisation, elle bloquerait `pull_request` et `push`, donc
+   `check.yml`. Pour la vérifier :
+
+   ```bash
+   gh api repos/CEDRIC-code1982/Mivro/actions/policies
+   ```
+
+   Pour la recréer, si elle disparaît, envoyer ce corps par
+   `gh api -X POST -H "X-GitHub-Api-Version: 2026-03-10" repos/CEDRIC-code1982/Mivro/actions/policies --input <fichier>` :
+
+   ```json
+   {
+     "name": "allow-harness-guard",
+     "enforcement": "active",
+     "conditions": {
+       "workflow_path": { "include": [".github/workflows/harness-guard.yml"], "exclude": [] }
+     },
+     "rules": [
+       {
+         "type": "restrict_action_events",
+         "parameters": { "allowed_events": ["pull_request_target"] }
+       }
+     ]
+   }
+   ```
 
 À partir de là, toute PR qui touche le harness exige que tu poses le label `harness-change`.
 
@@ -199,7 +229,11 @@ Surface d'écriture effective, auditée après déploiement :
 Les trois chemins ouverts vivent sous un `$sessionId` qui est un UUID non devinable : c'est le
 modèle **capability URL** assumé pour le MVP sans auth. Détail dans `database.rules.README.md`.
 
-### ⏳ Redéployer les règles RTDB (branche `fix/regles-rtdb-niveau-session`, 2026-11-16)
+### ✅ Redéployer les règles RTDB (branche `fix/regles-rtdb-niveau-session`, 2026-11-16)
+
+> ✅ Remplacé par le déploiement « Anonymous Auth » ci-dessous, puis par celui de l'index
+> `memberUids` (2026-12-04) : `database.rules.json` contient ces règles. La vérification sur deux
+> appareils est reprise par les sections ⏳ plus bas.
 
 Les règles déployées le 2026-08-24 n'accordent rien au niveau `sessions/$sessionId`. Or le partage
 F5 y lit la session entière (`get`, `onValue`), la crée (`update` de `meta` + `members`) et la
@@ -227,7 +261,11 @@ session est vidée.
 | `/sessions/$sessionId`        | lecture ouverte ; écriture = création ou suppression entière |
 | `/sessions/$sessionId/$other` | refusé                                                       |
 
-### ⏳ Redéployer les règles RTDB (branche `fix/regle-meta-immuable`, 2026-11-26)
+### ✅ Redéployer les règles RTDB (branche `fix/regle-meta-immuable`, 2026-11-26)
+
+> ✅ Remplacé par le déploiement « Anonymous Auth » ci-dessous, puis par celui de l'index
+> `memberUids` (2026-12-04) : `database.rules.json` contient ces règles. La vérification sur deux
+> appareils est reprise par les sections ⏳ plus bas.
 
 Le nœud `meta` passe de `".write": true` à
 `".write": "newData.hasChildren(['createdAt', 'expiresAt', 'ownerType', 'status'])"` : un client
@@ -250,11 +288,16 @@ côté invité, et vérifier que le midpoint est recalculé et affiché chez les
 
 ### ⏳ Anonymous Auth : fournisseur, build natif, vidage, règles (branches `fix/anonymous-auth`, 2026-11-30, et `fix/finitions-anonymous-auth`, 2026-12-03)
 
+> **État au 2026-12-04** : règles déployées (2026-12-03, puis de nouveau avec l'index `memberUids`
+> le 2026-12-04) ; build natif installé (avec le build `memberUids`, 2026-12-04). Restent à
+> confirmer : fournisseur Anonyme activé (étape 1), vidage de `sessions`
+> (étape 3), vérification sur deux appareils (étape 5).
+
 Les règles exigent désormais une identité anonyme Firebase (ADR-017) : lecture `auth != null`,
 `meta.ownerUid` et champ `uid` dans chaque membre et participant. Depuis le 2026-12-03, elles
 exigent aussi `latitude` et `longitude` ensemble dans `meta/midpoint`. **Un seul déploiement**
 couvre le tout, une fois `fix/finitions-anonymous-auth` fusionnée ; il **remplace** aussi les deux
-redéploiements ⏳ ci-dessus : `database.rules.json` les contient. `@react-native-firebase/auth`
+redéploiements ci-dessus (✅ remplacés) : `database.rules.json` les contient. `@react-native-firebase/auth`
 est déjà ajouté (liste autorisée, `npm install`, `pod install`, relock : fait le 2026-11-30).
 
 **L'ordre compte.** Les règles refusent tout client non connecté : un build sans l'authentification
@@ -295,6 +338,9 @@ perd l'accès à la base dès le déploiement (pas d'utilisateur en production, 
 Détail par appel client et risques restants : `database.rules.README.md`.
 
 ### ⏳ Index `memberUids` : tests, build, puis règles (branche `fix/index-member-uids`, 2026-12-03)
+
+> **État au 2026-12-07** : étapes 1 à 3 faites (tests verts, build installé, règles déployées ;
+> PR #11 fusionnée dans `develop` le 2026-12-07). Reste l'étape 4, la vérification sur deux appareils.
 
 Les règles réservent désormais le midpoint au propriétaire et aux membres indexés
 (`sessions/<id>/memberUids/<uid>`), et la réécriture de `meta` à son propriétaire (ADR-019).

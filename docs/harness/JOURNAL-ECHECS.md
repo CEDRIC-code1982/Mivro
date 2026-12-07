@@ -13,80 +13,82 @@
 >   capteur inférentiel (reviewer) la charge revient.
 > - On ne supprime pas une entrée. Une dette résolue est marquée `RÉSOLU` avec la date.
 
-| #     | Sujet                                                               | Statut  |
-| ----- | ------------------------------------------------------------------- | ------- |
-| J-001 | Capteur d'archi aveugle : `includeOnly` masquait les npm            | RÉSOLU  |
-| J-002 | `grep -q` + `pipefail` : check-diff aveugle aux gros diffs          | RÉSOLU  |
-| J-003 | Même piège rejoué dans le self-test                                 | RÉSOLU  |
-| J-004 | Substitution bash quadratique : check-diff bloqué >5 min            | RÉSOLU  |
-| J-005 | Fichiers non suivis invisibles à check-diff                         | RÉSOLU  |
-| J-006 | Règle LOG-001 : 9 faux positifs sur des logs corrects               | RÉSOLU  |
-| J-007 | Préfixe de log `[container]` après renommage                        | RÉSOLU  |
-| J-008 | `eslint-disable` mort, invisible jusqu'à la migration               | RÉSOLU  |
-| J-009 | Commentaire de justification posé au mauvais endroit                | RÉSOLU  |
-| J-010 | Scripts `test:unit` / `test:integration` morts                      | RÉSOLU  |
-| J-011 | DOC-004 inapplicable : pas de Docusaurus ni TypeDoc                 | RÉSOLU  |
-| J-012 | Thème : 15 paires échouent WCAG AA                                  | RÉSOLU  |
-| J-013 | 46 `accessibilityHint` manquants                                    | OUVERT  |
-| J-014 | Couplage `components/` → `features/` préexistant                    | RÉSOLU  |
-| J-015 | TS-002 : 127 casts idiomatiques en tests                            | ARBITRÉ |
-| J-016 | Imports de hooks entre features                                     | ARBITRÉ |
-| J-017 | Véto natif : faux positif sur les heredocs                          | ACCEPTÉ |
-| J-018 | Véto destructif contournable par une commande multi-lignes          | RÉSOLU  |
-| J-019 | `npm run clear` de Docusaurus bloqué par homonymie                  | ACCEPTÉ |
-| J-020 | Le cliquet de contraste a validé sa propre régression               | RÉSOLU  |
-| J-021 | Deux rôles hors modèle : tuile de carte et état désactivé           | RÉSOLU  |
-| J-022 | Le harness ne verifie aucune affirmation des docs                   | RÉSOLU  |
-| J-023 | `check:diff` aveugle a tout le natif                                | RÉSOLU  |
-| J-024 | Veto natif : bloque un fichier source (`.gradle`)                   | RÉSOLU  |
-| J-025 | Test sans marge de temps, vert seulement au repos                   | RÉSOLU  |
-| J-026 | check-diff aveugle à un arbre fait de fichiers non suivis           | RÉSOLU  |
-| J-027 | Hook d'édition muet dans un worktree                                | RÉSOLU  |
-| J-028 | Garde Bash contournable (opérateurs collés, indirection)            | RÉSOLU  |
-| J-029 | Le harness pouvait se réécrire lui-même                             | RÉSOLU  |
-| J-030 | Aucun contrôle côté serveur, push pré-approuvé                      | PARTIEL |
-| J-031 | Échappatoires en un commentaire, justification vide                 | RÉSOLU  |
-| J-032 | Warnings non bloquants, tests focalisés ou sautés                   | RÉSOLU  |
-| J-033 | Pre-push sans tsc ni lint, sur la mauvaise plage                    | RÉSOLU  |
-| J-034 | Aucun hook Stop, reviewer sur l'honneur                             | RÉSOLU  |
-| J-035 | Angles morts : secrets, `.js`, imports dynamiques, deps             | RÉSOLU  |
-| J-036 | `harness-guard` exécute le code de la PR qu'il juge                 | RÉSOLU  |
-| J-037 | Un verdict APPROVED pré-déposé est scellé                           | RÉSOLU  |
-| J-038 | Garde Bash : contournements restants sans script `/tmp`             | RÉSOLU  |
-| J-039 | Config ESLint de sous-dossier : règles éteintes sans trace          | RÉSOLU  |
-| J-040 | Job `security` rouge avant le premier run (`npm audit`)             | RÉSOLU  |
-| J-041 | check-diff vert sur une base invalide                               | RÉSOLU  |
-| J-042 | 2e revue : même famille de trous, en une ligne                      | RÉSOLU  |
-| J-043 | 3e revue : package.json imbriqué, jest.setup, sceau                 | RÉSOLU  |
-| J-044 | 4e revue : fichiers découverts seuls (`.babelrc`, `__mocks__`)      | RÉSOLU  |
-| J-045 | 5e revue : le modèle est inversé (zones produit)                    | RÉSOLU  |
-| J-046 | 6e revue : casse, fichiers ignorés, CLAUDE.md, Functions            | RÉSOLU  |
-| J-047 | 7e revue : casse du chemin absolu (dépôt, `$HOME`)                  | RÉSOLU  |
-| J-048 | Cas du self-test appelé avant la définition de sa fonction          | OUVERT  |
-| J-049 | Jeton `gh` : `home_secret` jamais appelée, Read non gardé           | RÉSOLU  |
-| J-050 | 8e revue : `-c` de Prettier, sorties d'ESLint, rapport `audit` vide | RÉSOLU  |
-| J-051 | 9e revue : J-048 inopérant sous Bash 5, lecture des secrets         | OUVERT  |
-| J-052 | 1re CI : identité git, `__pycache__`, cache de bytecode forgeable   | RÉSOLU  |
-| J-053 | Le self-test a commité dans le vrai dépôt (`scratch_repo`)          | RÉSOLU  |
-| J-054 | 13e revue : quatre routes vers le jeton par le trousseau            | OUVERT  |
-| J-055 | Le chantier du harness coûtait plus que le harness lui-même         | RÉSOLU  |
-| J-056 | L'agent a cassé les gardes en deux éditions, et s'est enfermé       | RÉSOLU  |
-| J-057 | GitHub ouvert au sandbox, puis refermé (jeton = route de push)      | CLOS    |
-| J-058 | Garde Bash : `then rm -rf x` passait, le dossier courant mentait    | RÉSOLU  |
-| J-059 | Un cas du self-test ne prouvait plus rien, et passait en silence    | RÉSOLU  |
-| J-060 | Un test instable rougissait le capteur `tests` sous charge          | RÉSOLU  |
-| J-061 | Un heredoc Python a réécrit la garde, hors de la simulation         | RÉSOLU  |
-| J-062 | La sonde du self-test rougit un hook Stop concurrent                | ACCEPTÉ |
-| J-063 | Les revues du lot C voyaient ce que le self-test ne regardait pas   | RÉSOLU  |
-| J-064 | La garde texte ne fermait jamais l'écriture : le noyau la refuse    | RÉSOLU  |
-| J-065 | Rayon POI hors bornes du use case, invisible au hook mocké          | RÉSOLU  |
-| J-066 | Règles RTDB refusant le partage F5, invisible à Firebase mocké      | OUVERT  |
-| J-067 | Marqueur live sous 3:1 sur la tuile, hors du modèle de contraste    | RÉSOLU  |
-| J-068 | Refus de localisation affiché comme un refus du service temps réel  | RÉSOLU  |
-| J-069 | Écran déplacé, ancien chemin dans l'arborescence hors `docclaims`   | RÉSOLU  |
-| J-070 | Rôle propriétaire lu après `clearShared`, chemin sans écran         | RÉSOLU  |
-| J-071 | Tests « sans avertissement après démontage » inopérants (React 19)  | RÉSOLU  |
-| J-072 | `publishLocation` refusé : `onDisconnect` armé sur un nœud absent   | RÉSOLU  |
+| #     | Sujet                                                                  | Statut  |
+| ----- | ---------------------------------------------------------------------- | ------- |
+| J-001 | Capteur d'archi aveugle : `includeOnly` masquait les npm               | RÉSOLU  |
+| J-002 | `grep -q` + `pipefail` : check-diff aveugle aux gros diffs             | RÉSOLU  |
+| J-003 | Même piège rejoué dans le self-test                                    | RÉSOLU  |
+| J-004 | Substitution bash quadratique : check-diff bloqué >5 min               | RÉSOLU  |
+| J-005 | Fichiers non suivis invisibles à check-diff                            | RÉSOLU  |
+| J-006 | Règle LOG-001 : 9 faux positifs sur des logs corrects                  | RÉSOLU  |
+| J-007 | Préfixe de log `[container]` après renommage                           | RÉSOLU  |
+| J-008 | `eslint-disable` mort, invisible jusqu'à la migration                  | RÉSOLU  |
+| J-009 | Commentaire de justification posé au mauvais endroit                   | RÉSOLU  |
+| J-010 | Scripts `test:unit` / `test:integration` morts                         | RÉSOLU  |
+| J-011 | DOC-004 inapplicable : pas de Docusaurus ni TypeDoc                    | RÉSOLU  |
+| J-012 | Thème : 15 paires échouent WCAG AA                                     | RÉSOLU  |
+| J-013 | 46 `accessibilityHint` manquants                                       | OUVERT  |
+| J-014 | Couplage `components/` → `features/` préexistant                       | RÉSOLU  |
+| J-015 | TS-002 : 127 casts idiomatiques en tests                               | ARBITRÉ |
+| J-016 | Imports de hooks entre features                                        | ARBITRÉ |
+| J-017 | Véto natif : faux positif sur les heredocs                             | ACCEPTÉ |
+| J-018 | Véto destructif contournable par une commande multi-lignes             | RÉSOLU  |
+| J-019 | `npm run clear` de Docusaurus bloqué par homonymie                     | ACCEPTÉ |
+| J-020 | Le cliquet de contraste a validé sa propre régression                  | RÉSOLU  |
+| J-021 | Deux rôles hors modèle : tuile de carte et état désactivé              | RÉSOLU  |
+| J-022 | Le harness ne verifie aucune affirmation des docs                      | RÉSOLU  |
+| J-023 | `check:diff` aveugle a tout le natif                                   | RÉSOLU  |
+| J-024 | Veto natif : bloque un fichier source (`.gradle`)                      | RÉSOLU  |
+| J-025 | Test sans marge de temps, vert seulement au repos                      | RÉSOLU  |
+| J-026 | check-diff aveugle à un arbre fait de fichiers non suivis              | RÉSOLU  |
+| J-027 | Hook d'édition muet dans un worktree                                   | RÉSOLU  |
+| J-028 | Garde Bash contournable (opérateurs collés, indirection)               | RÉSOLU  |
+| J-029 | Le harness pouvait se réécrire lui-même                                | RÉSOLU  |
+| J-030 | Aucun contrôle côté serveur, push pré-approuvé                         | PARTIEL |
+| J-031 | Échappatoires en un commentaire, justification vide                    | RÉSOLU  |
+| J-032 | Warnings non bloquants, tests focalisés ou sautés                      | RÉSOLU  |
+| J-033 | Pre-push sans tsc ni lint, sur la mauvaise plage                       | RÉSOLU  |
+| J-034 | Aucun hook Stop, reviewer sur l'honneur                                | RÉSOLU  |
+| J-035 | Angles morts : secrets, `.js`, imports dynamiques, deps                | RÉSOLU  |
+| J-036 | `harness-guard` exécute le code de la PR qu'il juge                    | RÉSOLU  |
+| J-037 | Un verdict APPROVED pré-déposé est scellé                              | RÉSOLU  |
+| J-038 | Garde Bash : contournements restants sans script `/tmp`                | RÉSOLU  |
+| J-039 | Config ESLint de sous-dossier : règles éteintes sans trace             | RÉSOLU  |
+| J-040 | Job `security` rouge avant le premier run (`npm audit`)                | RÉSOLU  |
+| J-041 | check-diff vert sur une base invalide                                  | RÉSOLU  |
+| J-042 | 2e revue : même famille de trous, en une ligne                         | RÉSOLU  |
+| J-043 | 3e revue : package.json imbriqué, jest.setup, sceau                    | RÉSOLU  |
+| J-044 | 4e revue : fichiers découverts seuls (`.babelrc`, `__mocks__`)         | RÉSOLU  |
+| J-045 | 5e revue : le modèle est inversé (zones produit)                       | RÉSOLU  |
+| J-046 | 6e revue : casse, fichiers ignorés, CLAUDE.md, Functions               | RÉSOLU  |
+| J-047 | 7e revue : casse du chemin absolu (dépôt, `$HOME`)                     | RÉSOLU  |
+| J-048 | Cas du self-test appelé avant la définition de sa fonction             | OUVERT  |
+| J-049 | Jeton `gh` : `home_secret` jamais appelée, Read non gardé              | RÉSOLU  |
+| J-050 | 8e revue : `-c` de Prettier, sorties d'ESLint, rapport `audit` vide    | RÉSOLU  |
+| J-051 | 9e revue : J-048 inopérant sous Bash 5, lecture des secrets            | OUVERT  |
+| J-052 | 1re CI : identité git, `__pycache__`, cache de bytecode forgeable      | RÉSOLU  |
+| J-053 | Le self-test a commité dans le vrai dépôt (`scratch_repo`)             | RÉSOLU  |
+| J-054 | 13e revue : quatre routes vers le jeton par le trousseau               | OUVERT  |
+| J-055 | Le chantier du harness coûtait plus que le harness lui-même            | RÉSOLU  |
+| J-056 | L'agent a cassé les gardes en deux éditions, et s'est enfermé          | RÉSOLU  |
+| J-057 | GitHub ouvert au sandbox, puis refermé (jeton = route de push)         | CLOS    |
+| J-058 | Garde Bash : `then rm -rf x` passait, le dossier courant mentait       | RÉSOLU  |
+| J-059 | Un cas du self-test ne prouvait plus rien, et passait en silence       | RÉSOLU  |
+| J-060 | Un test instable rougissait le capteur `tests` sous charge             | RÉSOLU  |
+| J-061 | Un heredoc Python a réécrit la garde, hors de la simulation            | RÉSOLU  |
+| J-062 | La sonde du self-test rougit un hook Stop concurrent                   | ACCEPTÉ |
+| J-063 | Les revues du lot C voyaient ce que le self-test ne regardait pas      | RÉSOLU  |
+| J-064 | La garde texte ne fermait jamais l'écriture : le noyau la refuse       | RÉSOLU  |
+| J-065 | Rayon POI hors bornes du use case, invisible au hook mocké             | RÉSOLU  |
+| J-066 | Règles RTDB refusant le partage F5, invisible à Firebase mocké         | OUVERT  |
+| J-067 | Marqueur live sous 3:1 sur la tuile, hors du modèle de contraste       | RÉSOLU  |
+| J-068 | Refus de localisation affiché comme un refus du service temps réel     | RÉSOLU  |
+| J-069 | Écran déplacé, ancien chemin dans l'arborescence hors `docclaims`      | RÉSOLU  |
+| J-070 | Rôle propriétaire lu après `clearShared`, chemin sans écran            | RÉSOLU  |
+| J-071 | Tests « sans avertissement après démontage » inopérants (React 19)     | RÉSOLU  |
+| J-072 | `publishLocation` refusé : `onDisconnect` armé sur un nœud absent      | RÉSOLU  |
+| J-073 | Plage d'ADR périmée dans `CLAUDE.md`, hors de `docclaims`              | RÉSOLU  |
+| J-074 | `harness-guard` bloqué au démarrage par GitHub (`pull_request_target`) | RÉSOLU  |
 
 ---
 
@@ -3347,3 +3349,63 @@ entrelacements avec les autres méthodes du même adapter qui écrivent le même
 naturel est `test:rules` dans la CI, au retour de GitHub Actions (ADR-018, point 5) ; en
 attendant, le reviewer exige la sortie de `test:rules` quand le diff touche `database.rules.json`
 ou un adapter RTDB.
+
+## J-073 — Plage d'ADR périmée dans `CLAUDE.md`, hors de `docclaims`
+
+**Date** : 2026-12-04 · **Statut** : RÉSOLU pour l'occurrence (`docs/finitions-docs-obsoletes`) ;
+la règle proposée reste à appliquer par Cédric
+
+**Observé.** `CLAUDE.md` annonçait « ADR-001→016 » alors que `docs-site/docs/adr/` contenait déjà
+ADR-017 (Anonymous Auth), ADR-018 (tests des règles sur l'émulateur) et ADR-019 (index
+`memberUids`). Trois lots ont ajouté un ADR sans toucher cette plage, et `npm run check` restait
+vert. C'est une relecture des docs après le lot `memberUids` qui l'a vu.
+
+**Cause.** `docclaims` (`scripts/check-docs-claims.py`) vérifie deux formes d'affirmation sur des
+fichiers (un chemin `src/` cité existe, un fichier déclaré absent n'existe pas), pas la plage
+d'ADR de `CLAUDE.md`. Et `CLAUDE.md` est protégé (ADR-016) : l'agent
+qui ajoute un ADR ne peut pas corriger la plage lui-même, il doit le signaler, ce qu'aucun des
+trois lots n'a fait.
+
+**Correctif.** Cédric a corrigé la plage en « ADR-001→019 » et rescellé le harness
+(`npm run harness:relock`) le 2026-12-04.
+
+**Règle proposée (à appliquer par Cédric).** Ajouter à `docclaims` : extraire `ADR-001→NNN` de
+`CLAUDE.md` et exiger que NNN soit le plus grand numéro de `docs-site/docs/adr/ADR-*.md`. Le
+capteur rougit alors dans le lot qui ajoute l'ADR, et l'agent sait qu'il doit demander la
+correction à Cédric.
+
+## J-074 — `harness-guard` bloqué au démarrage par GitHub : `pull_request_target` interdit par défaut
+
+**Date** : 2026-12-07 · **Statut** : RÉSOLU (politique Actions du dépôt, posée par Cédric)
+
+**Observé.** Sur la PR #11 (`fix/index-member-uids`), le 2026-12-04, les runs `harness-guard`
+n° 12 et 13 ont fini en « Startup failure », sans qu'aucun job ne démarre : « GitHub restricts
+`pull_request_target` on public repositories by default. To allow the event trigger, configure an
+Actions policy. » `check.yml` (`battery`, `security`, sur `pull_request`) passait. `harness-guard`
+étant un check requis de la ruleset `protect-develop-main`, la PR ne pouvait plus être fusionnée.
+
+**Cause.** Changement externe : GitHub ajoute aux dépôts publics sans politique d'événements une
+politique par défaut qui bloque `pull_request_target`, appliquée à partir du 2026-12-02
+(docs.github.com, « Securely using pull_request_target »). Le dépôt est public et n'avait aucune
+politique (`gh api repos/CEDRIC-code1982/Mivro/actions/policies` : `total_count` 0). Aucun capteur
+local ne pouvait le voir : rien n'avait changé dans le dépôt.
+
+**Correctif.** Pas de passage à `pull_request` : `harness-guard` exécuterait alors la copie du
+check apportée par la PR, qui pourrait se rendre vert seule (J-036). Le job ne récupère que la
+branche de base, sans persister d'identifiants, n'exécute rien de la PR, ne reçoit aucun secret
+du dépôt, et son jeton est limité à `contents: read` et `pull-requests: read` : `pull_request_target`
+n'y expose rien.
+Cédric a créé la politique Actions `allow-harness-guard` (API REST `POST
+/repos/{owner}/{repo}/actions/policies`, `enforcement: active`), limitée à
+`.github/workflows/harness-guard.yml`, qui autorise `pull_request_target`. Limitée à ce fichier
+parce que la règle `restrict_action_events` est une liste d'autorisation : appliquée à tous les
+workflows, elle aurait bloqué `check.yml`. Après une fermeture et réouverture de la PR,
+`harness-guard` a démarré, a exigé le label (la PR touchait `package.json` et les configs Jest),
+puis est passé une fois le label posé ; PR #11 fusionnée le 2026-12-07. Procédure de vérification
+et corps de la politique : RUNBOOK, « Mise en service », étape 6.
+
+**Règle proposée (à appliquer par Cédric).** Pas de capteur local possible. Un check requis qui
+finit en « Startup failure » ne se contourne pas par `--admin` ni par un changement de
+déclencheur : on lit le message de GitHub et on corrige la configuration du dépôt. La politique
+`allow-harness-guard` fait désormais partie de la configuration du harness, au même titre que la
+ruleset : à vérifier si `harness-guard` cesse de démarrer.
