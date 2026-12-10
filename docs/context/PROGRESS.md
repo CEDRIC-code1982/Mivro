@@ -1,7 +1,7 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-12-04 (finitions de docs obsolètes : piège `onDisconnect` aligné sur
+> Dernière mise à jour : 2026-12-07 (intégration de `fix/ios-sdk-27` dans `develop`, journal renuméroté J-076 et J-077 ; pods iOS en frameworks statiques pour FirebaseAuth, J-078). Avant : 2026-12-04 (finitions de docs obsolètes : piège `onDisconnect` aligné sur
 > J-072, note d'ADR-018, sections ⏳ du RUNBOOK). Avant : 2026-12-03, index `memberUids` : midpoint
 > réservé aux membres, `meta` à son propriétaire, ADR-019 ; tests des règles RTDB sur l'émulateur Firebase, ADR-018 ;
 > correctif `publishLocation`, J-072.
@@ -493,6 +493,50 @@ des autres membres) sans en être averti.
 - Reste à Cédric : cas T2 (jonction d'un invité neuf) et T9 (fin de session vue par l'invité) du
   plan temps réel, sur appareil. Depuis le 2026-11-27 (`fix/fin-de-session-proprietaire`), T9 se
   provoque avec le bouton « Terminer la session » du propriétaire, sans passer par la console RTDB.
+
+## Correctif iOS SDK 27 (2026-11-23, branche `fix/ios-sdk-27`)
+
+Xcode 27.2 et le SDK iOS 27 cassaient Mivro à deux endroits :
+
+- **Build** : une cible de déploiement inférieure à 15.0 devient une erreur, et des bundles de
+  ressources de Pods gardaient celle de leur podspec (GoogleUtilities 12.0, leveldb 11.0, RNSVG 12.4,
+  react-native-image-picker 9.0), que `react_native_post_install` ne relève pas. Le `post_install`
+  du `Podfile` aligne désormais chaque cible de Pod sur `min_ios_version_supported` (15.1).
+  `Podfile.lock` et `project.pbxproj` sont ceux réécrits par le `pod install` de Cédric
+  (GoogleUtilities 8.1.2 → 8.1.5).
+- **Lancement** : sans cycle de vie UIScene, l'app restait sur l'écran de lancement (« UIScene life
+  cycle is required for apps built with this SDK »). `Info.plist` déclare un
+  `UIApplicationSceneManifest` (une seule scène) ; la fenêtre et le démarrage de React Native passent
+  de `AppDelegate` à un `SceneDelegate`, gardé dans `AppDelegate.swift` pour ne pas toucher au projet
+  Xcode.
+
+Liens `mivro://` (F5) : avec les scènes, un lien à froid arrive dans les options de connexion de la
+scène ; il est repassé en `launchOptions[.url]`, où `RCTLinkingManager` le lit pour
+`Linking.getInitialURL()`. Un lien à chaud arrive dans `scene(_:openURLContexts:)` et part vers
+`RCTLinkingManager`. Si UIKit reconnecte une scène alors que React Native tourne encore, l'écran
+déjà monté passe dans la nouvelle fenêtre (pas de seconde surface, qui rejouerait le lien du premier
+lancement) et le lien reçu à la connexion est relayé comme un lien à chaud. L'ancien `AppDelegate` n'avait aucun relais `openURL` : un lien à chaud n'atteignait sans
+doute jamais React Navigation depuis F5 (**J-076**). L'`AppDelegate` garde sa propriété `window`,
+que le `SceneDelegate` affecte : React Native la lit encore (fermeture de LogBox en Debug).
+
+Premier test appareil (iPhone 13, iOS 27.3, Debug) : le lien à chaud ouvre `JoinSession`, le lien
+à froid non — l'app démarrait sur son onglet par défaut. Le `getInitialURL` par défaut de React
+Navigation abandonne au bout de 150 ms, et le module natif `Linking` répond plus tard au démarrage
+à froid (**J-077**). `linking.ts` fournit donc son propre `getInitialURL`, attendu jusqu'à 3 s
+(`INITIAL_URL_TIMEOUT_MS`), qui rend `null` en cas d'échec ou de délai dépassé.
+
+**Fusion de `develop` (2026-12-07)** : le pod Swift `FirebaseAuth` d'Anonymous Auth ne compilait
+pas avec les pods en bibliothèques statiques (`FirebaseAuth-Swift.h` introuvable, **J-078**). Le
+`Podfile` passe en frameworks statiques (`use_frameworks! :linkage => :static`,
+`$RNFirebaseAsStaticFramework = true`, `use_modular_headers!` retiré) et tolère les en-têtes React
+non modulaires dans les seules cibles `RNFB*`. Aucune version de pod ne change ; l'app se lie à
+`Pods_Mivro.framework`. Build Xcode passé chez Cédric le 2026-12-07.
+
+**Validé** : compilation et démarrage sur iPad, par Cédric ; liens à chaud et à froid (correctif
+J-077) sur iPhone 13 ; le 2026-11-26, par Cédric, écran de chargement pendant la lecture du lien à
+froid, fermeture de LogBox en Debug, liens et rotation sur iPad. **Reste à tester sur appareil** :
+la scène reconnectée (non déclenchable à la demande), le lien à froid Android et la pile temps réel
+(`TODO.md`).
 
 ## Erreur de suivi durable sur la carte (2026-11-19, branche `fix/erreur-suivi-durable`)
 
@@ -1008,13 +1052,13 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 
 ---
 
-## Métriques actuelles (mesurées le 2026-12-03 pour les tests, le 2026-09-26 pour le reste)
+## Métriques actuelles (mesurées le 2026-12-07 pour les tests, le 2026-09-26 pour le reste)
 
 | Métrique                           | Valeur                                                                 |
 | ---------------------------------- | ---------------------------------------------------------------------- |
 | Fichiers code (`src/`, hors tests) | 124                                                                    |
 | Suites de tests                    | 98                                                                     |
-| Tests (cas) — `npm run check`      | 1923                                                                   |
+| Tests (cas) — `npm run check`      | 1929                                                                   |
 | Entités core                       | 9                                                                      |
 | Ports                              | 10 (+`IAnonymousAuthService`, 2026-11-30)                              |
 | Use cases                          | 9                                                                      |
@@ -1049,7 +1093,7 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 - **Cleanup FileSystem best-effort (F7 p2)** : `deletePhoto` (suppression de l'ancien fichier au remplacement / à la suppression) **ne doit jamais rejeter** — un fichier déjà absent ou non supprimable ne doit pas faire échouer la mise à jour du profil. Contrat écrit dans la TSDoc et `normalizePath` durci le 2026-11-26 (`fix/dette-f7`).
 - **`BottomSheet` ≠ `BottomSheetModal`** (@gorhom) : `BottomSheet` n'est PAS un portail — placé dans un `ScrollView`, il se positionne dans le flux du scroll et son contenu « fermé » s'affiche en bas du contenu (champ fantôme F1). Pour un sheet par-dessus un écran scrollable, utiliser `BottomSheetModal` + `BottomSheetModalProvider` (rendu en portail racine). `present()`/`dismiss()` au lieu de `snapToIndex(0)`/`close()`, `onDismiss` au lieu de `onClose`, pas de prop `index`.
 - **RNFirebase v25 = API modulaire** : importer `getDatabase/ref/onValue/onDisconnect/update/remove/serverTimestamp` directement depuis `@react-native-firebase/database` (tree-shakable, recommandé v22+). Pas de `[FIRApp configure]` manuel : la config se fait via `GoogleService-Info.plist` / `google-services.json` au build. Les types du SDK suffisent : **`tsc` compile à 0 erreur sans les fichiers de config** (ils ne sont nécessaires qu'au runtime).
-- **Pods Swift Firebase → `use_modular_headers!`** : sans cette directive dans le Podfile, `pod install` échoue (« Swift pod cannot yet be integrated as a static library… depends upon … which do not define modules »). À placer juste après `prepare_react_native_project!`.
+- **Pods Swift Firebase → frameworks statiques** (depuis le 2026-12-07, **J-078**) : le `Podfile` déclare `$RNFirebaseAsStaticFramework = true` et `use_frameworks! :linkage => :static`, et tolère les en-têtes React non modulaires dans les cibles `RNFB*` (`post_install`). Le `use_modular_headers!` de F4 (sans lui, `pod install` échouait : « Swift pod cannot yet be integrated as a static library… ») est retiré : il ne suffit plus depuis le pod Swift `FirebaseAuth` (`FirebaseAuth-Swift.h` introuvable au build). Après un changement du `Podfile` : `pod install` puis Clean Build Folder.
 - **`onDisconnect` APRÈS l'écriture** (RTDB, corrigé le 2026-12-04 : ce piège disait « AVANT » jusqu'à J-072) : le serveur vérifie un `onDisconnect().update()` au moment où il est armé, contre les règles ; sur un nœud encore absent, il le voit sans `uid` et le refuse. `publishLocation` écrit donc la position d'abord, puis arme `onDisconnect(ref).update({ isOnline: false, uid })`, et n'arme rien si l'écriture échoue (JOURNAL-ECHECS J-072). Fenêtre connue : une coupure entre l'écriture et l'armement laisse le participant en ligne jusqu'à l'envoi suivant (indéfiniment si l'app meurt entre les deux). `leaveSession` attend les envois en vol du même nœud, puis `cancel()` l'onDisconnect et `remove()` le nœud (sinon le onDisconnect ré-écrirait un nœud qu'on vient de supprimer — RGPD).
 - **Opti batterie côté presentation, pas dans l'adapter geoloc** : `watchPosition` (infra) émet brut ; le throttling 5s/30s + la coupure en arrière-plan (AppState) vivent dans `useRealtimeTracking`. Garde l'adapter simple et substituable ; la politique batterie reste une décision applicative.
 - **RGPD — consentement de partage séparé et non persisté** : `hasSharingConsent` vit dans `useRealtimeStore` (non persisté). On peut **voir** les autres sans consentement (abonnement), mais on ne **publie** jamais sa position tant qu'il est `false`. Choix par session, jamais stocké. **Corrigé en review** : on ne se contente pas de bloquer la publication — le **watch GPS lui-même n'est armé que si le consentement est donné** (ne pas allumer le capteur sans raison ni consentement).

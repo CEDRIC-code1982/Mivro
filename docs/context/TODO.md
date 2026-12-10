@@ -1,7 +1,7 @@
 # TODO.md — Mivro
 
 > Tâches restantes priorisées. Cocher au fur et à mesure, ajouter les découvertes (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-12-03 (index `memberUids`, `fix/index-member-uids`, ADR-019 : item P3 coché, tests sur l'émulateur, build et déploiement à Cédric). Avant : tests des règles RTDB sur l'émulateur, `test/regles-rtdb-emulateur`, ADR-018 (item P2 coché).
+> Dernière mise à jour : 2026-12-07 (intégration de `fix/ios-sdk-27` dans `develop`, journal renuméroté J-076 et J-077 ; pods iOS en frameworks statiques, J-078). Avant : 2026-12-03 (index `memberUids`, `fix/index-member-uids`, ADR-019 : item P3 coché, tests sur l'émulateur, build et déploiement à Cédric). Avant : tests des règles RTDB sur l'émulateur, `test/regles-rtdb-emulateur`, ADR-018 (item P2 coché).
 
 ## Refactor archi (2026-07-13) — ✅ FAIT
 
@@ -88,7 +88,7 @@ _Estimation : L. Dépendances : `@react-native-firebase/app` + `/database` (v25,
 - [x] ~~**Console Firebase — app Android**~~ → **FAIT (2026-08-24)** : app enregistrée (`applicationId` `com.cedricpineau.mivro`), `google-services.json` en place dans le module app, plugin Google Services déjà câblé.
 - [x] ~~**Créer `.env`**~~ → **FAIT (2026-08-24)** : `.env` porte `FIREBASE_DATABASE_URL` en `europe-west1`. ⚠️ Pour le recréer après un clone, **jamais** `cp` sec (il écraserait un `.env` local non versionné) : `[ -f .env ] || cp .env.example .env`. `react-native-config` le lit au build natif → rebuild ensuite.
 - [x] ~~**Déployer les rules**~~ → **FAIT (2026-08-24)** : `firebase deploy --only database` exécuté, règles publiées vérifiées identiques à `database.rules.json` (racine deny, 3 chemins ouverts sous `sessions/$sessionId`).
-- [ ] **iOS** : `cd ios && pod install` (le CDN CocoaPods avait flanché côté CI ; `use_modular_headers!` est déjà au Podfile)
+- [ ] **iOS** : `cd ios && pod install` (le CDN CocoaPods avait flanché côté CI ; pods en frameworks statiques depuis le 2026-12-07, J-078)
 - [ ] **Vérif device** : live multi-appareils (positions qui bougent en temps réel) + **opti batterie réelle** (5s/30s + coupure background)
 
 ## P1 — F5 Partage deep link (S11) — ✅ CODE + TESTS + REVIEW APPROVED (2026-06-20, non commité) ; reste device (Cédric)
@@ -110,7 +110,12 @@ _Décision produit : join = participant collaboratif (l'invité ajoute son point
 - [x] Suppression RGPD : `deleteSharedSession` déclenché au reset par le **propriétaire** (`isOwner`), joiner → purge locale seule (correction review)
 - [x] **Tests** : ~143 cas F5 (usecases Share/Join : expiration, full, recalcul, anti-race ; adapter mock firebase ; store `useSharedSessionStore` ; hooks `useSessionShare` + `useSharedSessionSync` ; `linking.ts` ; `JoinSessionScreen`) — **1021 tests** au total, `npm run check` vert, coverage core 100 / infra ~98 / presentation ~94
 - [x] Review APPROVED (1 tour) : 5 corrections — join live (abonnement), suppression RGPD, gestion d'erreurs join (expired/not_found/closed), relecture roster anti-race, rules meta/members
-- [ ] **⚠️ Reste à Cédric** : redéployer les rules étendues (`firebase deploy --only database`) ; `pod install` (déjà requis F4) ; rebuild natif (scheme deep link) ; tester `xcrun simctl openurl booted mivro://session/<id>` / `adb shell am start -a android.intent.action.VIEW -d "mivro://session/<id>"` + join multi-devices + recalcul live + suppression en fin de session
+- [ ] **⚠️ Reste à Cédric** : redéployer les rules étendues (`firebase deploy --only database`) ; `pod install` (déjà requis F4) ; rebuild natif (scheme deep link) ; tester `xcrun simctl openurl booted mivro://session/<id>` / `adb shell am start -a android.intent.action.VIEW -d "mivro://session/<id>"` — sur Android, **à froid (app tuée, `adb shell am force-stop com.cedricpineau.mivro` avant) et à chaud**, cf. J-077 (`getInitialURL` à 3 s de `linking.ts`, validé à froid sur iOS seulement) + join multi-devices + recalcul live + suppression en fin de session
+- [ ] **⚠️ Reste à Cédric (iOS SDK 27, 2026-11-23)** : sur appareil iOS, vérifier qu'un lien `mivro://session/<id>` ouvre `JoinSession` **à froid** (app tuée) et **à chaud** (app en arrière-plan). Fait le 2026-11-23 sur iPhone 13 (iOS 27.3, Debug) : à chaud ✅ ; à froid ❌, l'app ouvrait son onglet par défaut (délai de 150 ms de React Navigation, **J-077**, corrigé dans `linking.ts`) ; à froid ✅ avec le correctif, le même jour. Validé par Cédric le 2026-11-26 : écran de chargement (et non écran blanc) pendant la lecture du lien à froid, ouverture puis fermeture de LogBox en Debug, et sur iPad liens à froid et à chaud et affichage après rotation. Reste en observation : la scène reconnectée ci-dessous. Le relais à chaud n'existait pas avant `fix/ios-sdk-27` (J-076) ; les deux chemins passent maintenant par le `SceneDelegate`. Cas limite à observer si possible : scène reconnectée par iOS alors que le processus vit encore (l'écran existant doit être repris, sans rejouer le lien du premier lancement : app lancée par `mivro://session/A`, puis lien vers B → B s'ouvre, pas A). Sur ce même cas de scène reconnectée, observer aussi (revue du 2026-11-23) :
+  - un `Modal` React Native ouvert au moment de la reconnexion survit au changement de fenêtre ;
+  - iOS ne vide pas lui-même le `rootViewController` de l'ancienne fenêtre à la déconnexion — sinon c'est le repli qui s'exécute (nouvelle surface montée, lien du premier lancement rejoué) ;
+  - sur iPad, `Dimensions` / `useWindowDimensions` restent justes après la reprise dans la nouvelle fenêtre.
+- [ ] **⚠️ Reste à Cédric (frameworks statiques, J-078, 2026-12-07)** : le build Xcode passe depuis le passage des pods en frameworks statiques ; reste à lancer l'app sur un appareil iOS et à vérifier l'authentification anonyme et le partage (liste « Anonymous Auth » du RUNBOOK). Après tout `git pull` qui touche le `Podfile`, un `cd ios && pod install` simple suffit. À arbitrer : la règle proposée en J-078 (build natif iOS et Android noté au DONE-CONTRACT avant de fusionner une dépendance native).
 - [ ] **Décision en attente** : universal links (AASA/assetlinks) — MVP en scheme `mivro://` seul (tranché)
 - [ ] **Limite MVP** : « Copier le lien » dédié non implémenté (pas de dép. Clipboard) → la share sheet native offre déjà « Copier ». Ajouter `@react-native-clipboard/clipboard` si un bouton dédié est voulu.
 

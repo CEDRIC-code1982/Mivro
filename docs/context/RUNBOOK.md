@@ -315,6 +315,11 @@ perd l'accès à la base dès le déploiement (pas d'utilisateur en production, 
    npx react-native run-android
    ```
 
+   Sur iOS, depuis la fusion de `fix/ios-sdk-27` (2026-12-07), les pods sont des frameworks
+   statiques (J-078) : lancer `cd ios && pod install && cd ..` avant le premier build, puis
+   **Clean Build Folder** (⇧⌘K) dans Xcode. Sans ce `pod install`, le build échoue sur
+   `FirebaseAuth-Swift.h` ou sur des en-têtes non modulaires de `RNFBApp`.
+
 3. **Vider `sessions`** — console Firebase → **Realtime Database** → **Données** → nœud
    `sessions` → supprimer. Les sessions écrites avant n'ont ni `ownerUid` ni `uid` : plus personne
    ne pourrait les modifier ni les supprimer sous les nouvelles règles.
