@@ -11,38 +11,57 @@
 
 ## Tâche
 
-**Titre** : <titre court>
+**Titre** : Délai de garde sur toute la jonction (F5, ERR-003)
 
-**Demande d'origine** : « <la demande, citée> »
+**Demande d'origine** : « on suit tes recos » (lot `fix/garde-jonction` : item TODO « Délai de
+garde sur toute la jonction », correction de l'entrée P2 périmée « `expiresAt` sans purge
+automatique », ligne `indexMember` dans `expectNoPortWrite` ; conception validée : A refus immédiat
+hors ligne via `ensureConnected()`, B délai global de 15 s dans le use case, C arrêt et
+compensation après le délai, D même délai sur `checkEligibility`, pas de délai par appel dans
+l'adapter). Revue 1 (CHANGES_REQUESTED), « on suit tes recos » : `ensureConnected` déplacé après
+la première lecture (connexion inactive fermée par les SDK natifs), critère 1 reformulé, tests de
+reprise tardive de chaque étape, garde après `updateMidpoint`, bruit Sentry reporté au TODO (P4).
 
-**Branche** : `<branche>`, issue de `<base>`.
+**Branche** : `fix/garde-jonction`, issue de `develop` (`962efda`).
 
 **Hors périmètre explicite** :
 
-- <ce qui n'est pas fait, et qui le fera>
+- Bouton « Réessayer » sur l'erreur POI (TODO, P3) : lot suivant.
+- Déploiement de `purgeExpiredSessions` (plan Blaze) : Cédric.
+- Le test sur appareil (jonction hors ligne, coupure en cours de jonction, inactivité) : Cédric.
 
 ---
 
 ## Conditions de fin
 
-| #   | Condition   | Comment on le vérifie |
-| --- | ----------- | --------------------- |
-| 1   | <condition> | <commande ou preuve>  |
+| #   | Condition                                                                                                                                                                                                    | Comment on le vérifie                                               |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| 1   | Hors ligne, la jonction échoue en `network` au plus tard au délai, sans aucune écriture (`ensureConnected()` après la première lecture, avant toute écriture) ; `deleteSharedSession` utilise le même helper | `JoinSessionUseCase.test.ts`, `FirebaseSessionShareService.test.ts` |
+| 2   | Une jonction sans réponse échoue en `network` après `JOIN_TIMEOUT_MS` (15 s)                                                                                                                                 | `JoinSessionUseCase.test.ts` (fake timers)                          |
+| 3   | Après le délai, aucune étape suivante n'écrit ; un nouveau membre dont l'écriture est partie est retiré (`removeMember`), jamais un membre déjà présent                                                      | `JoinSessionUseCase.test.ts`                                        |
+| 4   | `checkEligibility` échoue en `network` après le même délai ; l'écran de jonction propose alors le choix du point de départ                                                                                   | `JoinSessionUseCase.test.ts`, tests de `useJoinEligibility`         |
+| 5   | `expectNoPortWrite` vérifie aussi `indexMember`                                                                                                                                                              | `JoinSessionScreen.test.tsx`                                        |
+| 6   | Item TODO coché, entrée P2 « purge » corrigée, PROGRESS et ARCHITECTURE à jour                                                                                                                               | relecture ; `docfacts`                                              |
 
 ---
 
 ## Socle systématique
 
-- [ ] `npm run check` vert.
-- [ ] Les trois états rendus (loading, error, empty) pour chaque écran touché.
-- [ ] Toute donnée externe validée par un schéma Zod.
-- [ ] Toute string affichée passe par `useTranslation()`.
-- [ ] Docs de contexte mises à jour : `PROGRESS.md`, `TODO.md`, `ARCHITECTURE.md`.
-- [ ] ADR si décision d'architecture.
+- [x] `npm run check` vert.
+- [x] Les trois états rendus (loading, error, empty) pour chaque écran touché. Aucun écran
+      modifié : `JoinSessionScreen` reçoit `network` par ses chemins d'erreur existants.
+- [x] Toute donnée externe validée par un schéma Zod. `.info/connected` est comparé à `true`
+      strict ; aucune autre donnée externe nouvelle.
+- [x] Toute string affichée passe par `useTranslation()`. Aucune nouvelle string affichée.
+- [x] Docs de contexte mises à jour : `PROGRESS.md`, `TODO.md`, `ARCHITECTURE.md`.
+- [x] ADR si décision d'architecture. Sans objet : méthode de port et délai dans le use case, sur
+      le modèle de `deleteSharedSession`, sans nouvelle dépendance ni nouveau principe.
 - [ ] Verdict `APPROVED` du subagent `reviewer`.
 
 ---
 
 ## Ce qui reste à Cédric
 
-- [ ] <action hors de portée de l'agent>
+- [ ] Test sur appareil : jonction en mode avion, puis coupure du réseau pendant la jonction, puis
+      70 s d'attente sur l'écran de choix avant « Rejoindre » (la jonction doit passer).
+- [ ] Commit, push, PR vers `develop` et fusion.

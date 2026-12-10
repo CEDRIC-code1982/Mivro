@@ -20,6 +20,12 @@
  *              6. returns the up-to-date shared session (the presentation
  *                 switches the local session to "shared" mode)
  *
+ *              [ADDED] Join guard (ERR-003): `ensureConnected` runs between steps 2 and 3,
+ *              after the fetch has reopened an idle connection, so a join attempted
+ *              offline fails with `network` and queues no write. The whole join, and `checkEligibility`, fail with `network` after
+ *              `JOIN_TIMEOUT_MS`; the join steps still pending then write nothing more,
+ *              and a new member whose write was issued is removed (`removeMember`).
+ *
  *              The midpoint recomputation reuses `CalculateMidpointUseCase`:
  *              members are mapped to synthetic `Participant`s (the use case
  *              only reads `startLocation.coordinates`).
@@ -72,6 +78,24 @@ export interface CheckJoinEligibilityInput {
 }
 
 /**
+ * [ADDED] Maximum duration of a join, and of the eligibility check, before it fails with
+ * `network`. Offline or on a stalled connection, RTDB queues writes and their promises never
+ * settle; past this delay the UI leaves its loading state. Same value as the session deletion
+ * delay of the Firebase adapter.
+ */
+export const JOIN_TIMEOUT_MS = 15_000;
+
+/**
+ * [ADDED] Progress of one `execute` call, shared between the join steps and its timeout.
+ */
+interface JoinRun {
+  /** Set by the timeout: the remaining steps must not write anything any more */
+  timedOut: boolean;
+  /** Whether the member write of a NEW member has been issued (it may still be queued) */
+  memberWriteIssued: boolean;
+}
+
+/**
  * Maps a shared session member to a synthetic `Participant` for midpoint
  * computation (only coordinates are read by CalculateMidpointUseCase).
  *
@@ -121,14 +145,34 @@ export class JoinSessionUseCase {
    *         `updateMidpoint` followed by a `null` re-read), `expired` if
    *         expired, `closed` if closed, `full` if full, or an error
    *         propagated from the port (a failed `updateMidpoint` on a session
-   *         that still exists, or whose re-read fails, rethrows its own error)
+   *         that still exists, or whose re-read fails, rethrows its own error);
+   *         [ADDED] `network` when offline before the first write (`ensureConnected`), or after
+   *         {@link JOIN_TIMEOUT_MS} without an answer
    */
   async execute(input: JoinSessionInput): Promise<SharedSession> {
+    const run: JoinRun = { timedOut: false, memberWriteIssued: false };
+    return this.withJoinTimeout(this.runJoin(input, run), () => {
+      this.abandonTimedOutJoin(input, run);
+    });
+  }
+
+  /**
+   * [ADDED] Steps of `execute` (see its TSDoc), run under the join timeout. After every await,
+   * `stopIfTimedOut` ends the run once the timeout has fired, so a join that resumes when the
+   * connection comes back writes nothing more.
+   *
+   * @param input - sessionId + current member
+   * @param run - Progress shared with the timeout
+   * @returns Up-to-date shared session (with the new member + midpoint)
+   * @throws {SessionShareError} See `execute`
+   */
+  private async runJoin(input: JoinSessionInput, run: JoinRun): Promise<SharedSession> {
     const { sessionId, member } = input;
     const now = input.now ?? Date.now();
 
     // 1. Fetch the shared session.
     const existing = await this.shareService.fetchSharedSession(sessionId);
+    this.stopIfTimedOut(run);
 
     // 2. Check existence, expiration, status (GDPR: expirable links) and roster size.
     //    [MODIFIED] The rules live in `evaluateJoinEligibility`, shared with `checkEligibility`
@@ -142,17 +186,31 @@ export class JoinSessionUseCase {
     }
     const { alreadyMember } = eligibility;
 
+    // [ADDED] Offline, stop before the first write: a write issued now would be queued and
+    //    applied later, after the guest has seen the failure. Checked after the fetch, not
+    //    before it: the native RTDB clients close an idle connection (no listener, read or write
+    //    for about a minute) and only a server operation reopens it, so `.info/connected` read
+    //    first could stay `false` for a guest who is online. The fetch reopens it; offline, the
+    //    fetch either fails, stays pending until the timeout, or is served from the cache and
+    //    this check fails with `network`.
+    await this.shareService.ensureConnected();
+    this.stopIfTimedOut(run);
+
     // 3. Add the member (collaborative start point).
     //    [MODIFIED] An already-present member is not written again, but its `memberUids/<uid>`
     //    index entry is (ADR-019): a member who joined before the index existed has none, and
     //    the rules would refuse its `updateMidpoint` below until the session expires. Best-effort
     //    (`indexMember` never rejects): on failure the midpoint update decides. Nothing to undo
     //    on a deleted session: the rules refuse an entry whose member node is gone.
+    //    [ADDED] The flag is set before the call: the write is issued even if its promise stays
+    //    pending (queued), and the timeout must then compensate it.
     if (alreadyMember) {
       await this.shareService.indexMember(sessionId, member.memberId);
     } else {
+      run.memberWriteIssued = true;
       await this.shareService.joinSharedSession(sessionId, member);
     }
+    this.stopIfTimedOut(run);
 
     // 4. [MAJEUR 4 — anti "lost update"] We RE-READ the real roster after our
     //    write, instead of locally recomposing `existing.members + member`.
@@ -184,6 +242,7 @@ export class JoinSessionUseCase {
     //    A re-read that fails (network) instead of returning `null` still
     //    propagates the port error: the session exists, there is no orphan.
     const refreshed = await this.shareService.fetchSharedSession(sessionId);
+    this.stopIfTimedOut(run);
     if (refreshed === null) {
       return this.abortDeletedSessionJoin(sessionId, member.memberId, alreadyMember);
     }
@@ -206,11 +265,15 @@ export class JoinSessionUseCase {
       } catch {
         throw updateError;
       }
+      this.stopIfTimedOut(run);
       if (reread === null) {
         return this.abortDeletedSessionJoin(sessionId, member.memberId, alreadyMember);
       }
       throw updateError;
     }
+    // [ADDED] A midpoint write that settles after the timeout: the caller already got `network`
+    //    and the member was removed, so the join must not be logged as a success.
+    this.stopIfTimedOut(run);
 
     console.log(
       `[INFO][JoinSessionUseCase][execute][?][${new Date().toISOString().slice(11, 19)}] ` +
@@ -226,6 +289,72 @@ export class JoinSessionUseCase {
         midpointRadius: result.radius,
       },
     };
+  }
+
+  /**
+   * [ADDED] Races `work` against {@link JOIN_TIMEOUT_MS}. Past that delay, `onTimeout` runs once
+   * and the returned promise rejects with `network`; `work` keeps running in the background (a
+   * promise cannot be cancelled), so its own steps must check the timeout. The timer is cleared
+   * on every outcome.
+   *
+   * @param work - Promise of the join or of the eligibility check
+   * @param onTimeout - Optional cleanup run when the delay expires
+   * @returns The result of `work` when it settles first
+   * @throws {SessionShareError} `network` after the delay, or the error of `work`
+   */
+  private async withJoinTimeout<T>(work: Promise<T>, onTimeout?: () => void): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        onTimeout?.();
+        reject(new SessionShareError('Join timed out', 'network'));
+      }, JOIN_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([work, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * [ADDED] Timeout of `execute`: marks the run as timed out, so the steps still pending write
+   * nothing more when they resume, and removes the member node of a NEW member whose write was
+   * already issued. RTDB applies queued writes in order, so this removal, issued after the
+   * member write, undoes it when the connection comes back: no exact address is left in a
+   * session the guest believes it did not join. An already-present member is never removed (this
+   * call did not write it). `removeMember` is not awaited: offline, it stays pending like the
+   * member write it undoes.
+   *
+   * Accepted limit: when the delay expires after `updateMidpoint` was issued, the midpoint may
+   * still account for the removed member until the next recomputation.
+   *
+   * @param input - sessionId + current member
+   * @param run - Progress shared with the join steps
+   */
+  private abandonTimedOutJoin(input: JoinSessionInput, run: JoinRun): void {
+    run.timedOut = true;
+    if (run.memberWriteIssued) {
+      // Not awaited (fire-and-forget); the catch only guards a port that would break its contract.
+      this.shareService.removeMember(input.sessionId, input.member.memberId).catch(() => undefined);
+    }
+    console.warn(
+      `[WARN][JoinSessionUseCase][execute][?][${new Date().toISOString().slice(11, 19)}] ` +
+        `Join timed out | memberRemoved: ${run.memberWriteIssued}`,
+    );
+  }
+
+  /**
+   * [ADDED] Ends a join step that resumes after the timeout: nothing must be written any more.
+   * The error goes to a promise nobody awaits any longer (the caller already got `network`).
+   *
+   * @param run - Progress shared with the timeout
+   * @throws {SessionShareError} `network` when the timeout has fired
+   */
+  private stopIfTimedOut(run: JoinRun): void {
+    if (run.timedOut) {
+      throw new SessionShareError('Join abandoned after timeout', 'network');
+    }
   }
 
   /**
@@ -264,11 +393,16 @@ export class JoinSessionUseCase {
    * @param input - sessionId + optional memberId
    * @returns The eligibility outcome (`eligible: false` with its code when it cannot be joined)
    * @throws {SessionShareError} Error propagated from the port when the read fails (network,
-   *         invalid data…): the caller decides what to do (the join screen lets the guest go on)
+   *         invalid data…), or [ADDED] `network` after {@link JOIN_TIMEOUT_MS} without an answer:
+   *         the caller decides what to do (the join screen lets the guest go on)
    */
   async checkEligibility(input: CheckJoinEligibilityInput): Promise<JoinEligibility> {
     const now = input.now ?? Date.now();
-    const session = await this.shareService.fetchSharedSession(input.sessionId);
+    // [ADDED] Same delay as the join: a read that never answers would keep the join screen on its
+    // "checking" view. Read-only, so there is nothing to undo on timeout.
+    const session = await this.withJoinTimeout(
+      this.shareService.fetchSharedSession(input.sessionId),
+    );
     return evaluateJoinEligibility(session, now, input.memberId);
   }
 }

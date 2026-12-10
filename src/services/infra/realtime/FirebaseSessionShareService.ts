@@ -31,6 +31,8 @@
  *              - delete: removes the whole sessions/{sessionId} node (GDPR);
  *                [MODIFIED] rejects with `network` when offline (`.info/connected`)
  *                or when the server does not answer within DELETE_SESSION_TIMEOUT_MS
+ *              - [ADDED] ensureConnected: rejects with `network` when offline (`.info/connected`,
+ *                helper shared with delete), so a join attempted offline queues nothing
  *              - try/catch on every I/O (ERR-001), mapping → typed
  *                SessionShareError, crashReporter, LOG-001 logs
  *
@@ -425,6 +427,23 @@ export class FirebaseSessionShareService implements ISessionShareService {
   }
 
   /**
+   * [ADDED] Checks the client's connection state (`.info/connected`) before a join writes
+   * anything (see the port's TSDoc). No sign-in: the connection state is not session data.
+   *
+   * @throws {SessionShareError} `network` when offline, or the mapped Firebase error if the
+   *         connection state cannot be read
+   */
+  async ensureConnected(): Promise<void> {
+    try {
+      await this.assertConnected(this.db(), 'Offline, join not attempted');
+    } catch (error: unknown) {
+      const mapped = this.mapError(error, 'ensureConnected');
+      this.report(mapped);
+      throw mapped;
+    }
+  }
+
+  /**
    * Deletes the whole shared session (GDPR — end of session).
    *
    * [FIXED] Offline, RTDB queues `remove()` and its promise never settles. The connection state is
@@ -443,12 +462,8 @@ export class FirebaseSessionShareService implements ISessionShareService {
       // [ADDED] Anonymous Auth — the rules only let the owner (meta.ownerUid) delete the session.
       await this.authService.ensureSignedIn();
       const db = this.db();
-      // One-shot read: RNFirebase whitelists `.info/connected` as a ref path, and `get` is a single
-      // `once('value')` on it, which returns the client's current connection state.
-      const connected = await get(ref(db, CONNECTED_INFO_PATH));
-      if (connected.val() !== true) {
-        throw new SessionShareError('Offline, shared session not deleted', 'network');
-      }
+      // [MODIFIED] Same connection check as `ensureConnected` (shared helper).
+      await this.assertConnected(db, 'Offline, shared session not deleted');
 
       const timeout = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
@@ -549,6 +564,27 @@ export class FirebaseSessionShareService implements ISessionShareService {
     }
 
     return parsed.data;
+  }
+
+  /**
+   * [ADDED] Rejects with `network` when the client is offline, so nothing gets queued. Shared by
+   * `ensureConnected` (join) and `deleteSharedSession`.
+   *
+   * One-shot read: RNFirebase whitelists `.info/connected` as a ref path, and `get` is a single
+   * `once('value')` on it, which returns the client's current connection state.
+   *
+   * @param db - Database instance
+   * @param offlineMessage - Message of the `network` error thrown when offline (no personal data)
+   * @throws {SessionShareError} `network` when offline; the raw Firebase error if the read fails
+   */
+  private async assertConnected(
+    db: ReturnType<typeof getDatabase>,
+    offlineMessage: string,
+  ): Promise<void> {
+    const connected = await get(ref(db, CONNECTED_INFO_PATH));
+    if (connected.val() !== true) {
+      throw new SessionShareError(offlineMessage, 'network');
+    }
   }
 
   /**

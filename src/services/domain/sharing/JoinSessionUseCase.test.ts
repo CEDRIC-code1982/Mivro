@@ -22,6 +22,12 @@
  *              lets port errors propagate; a session that became ineligible between a successful
  *              check and the join is still refused by `execute` with its own code.
  *
+ *              [ADDED] Join guard: offline (`ensureConnected`, checked after the first read)
+ *              → `network` without any write; after `JOIN_TIMEOUT_MS` (fake timers) →
+ *              `network`, no write after the delay, whichever step settles late, `removeMember` for a new member whose write was issued (never for an
+ *              already-present member), timer cleared on every outcome; `checkEligibility`
+ *              under the same delay.
+ *
  *              ⚠️ The use case calls `fetchSharedSession` TWICE: before the add
  *              (validation) then after (re-read of the real roster, anti "lost
  *              update"). The mocks therefore return an UP-TO-DATE roster on the
@@ -43,7 +49,7 @@ import {
   SessionShareError,
   type ISessionShareService,
 } from '@services/domain/sharing/ISessionShareService';
-import { JoinSessionUseCase } from '@services/domain/sharing/JoinSessionUseCase';
+import { JOIN_TIMEOUT_MS, JoinSessionUseCase } from '@services/domain/sharing/JoinSessionUseCase';
 
 const NOW = 1_700_000_000_000;
 const SESSION_ID = 'session-001';
@@ -637,6 +643,7 @@ describe('JoinSessionUseCase', () => {
       expect(service.joinSharedSession).not.toHaveBeenCalled();
       expect(service.updateMidpoint).not.toHaveBeenCalled();
       expect(service.removeMember).not.toHaveBeenCalled();
+      expect(service.indexMember).not.toHaveBeenCalled();
       expect(service.deleteSharedSession).not.toHaveBeenCalled();
     };
 
@@ -806,6 +813,322 @@ describe('JoinSessionUseCase', () => {
           useCase.execute({ sessionId: SESSION_ID, member: makeMember('f'), now: NOW + 1 }),
         ).rejects.toMatchObject({ code: 'expired' });
         expect(service.joinSharedSession).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  // ─── [ADDED] Join guard: offline and timeout ──────────────
+  describe('join guard (offline and timeout)', () => {
+    const newMember = makeMember('b', 50.0, 4.0);
+
+    /** A promise that never settles, like a queued RTDB write while offline. */
+    const pending = <T>(): Promise<T> => new Promise<T>(() => undefined);
+
+    describe('offline', () => {
+      it('fails with network and writes nothing when offline after the read (cache served)', async () => {
+        service.fetchSharedSession.mockResolvedValue(makeShared());
+        service.ensureConnected.mockRejectedValue(new SessionShareError('Offline', 'network'));
+
+        await expect(
+          useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+        ).rejects.toMatchObject({ code: 'network' });
+        expect(service.fetchSharedSession).toHaveBeenCalledTimes(1);
+        expect(service.joinSharedSession).not.toHaveBeenCalled();
+        expect(service.indexMember).not.toHaveBeenCalled();
+        expect(service.updateMidpoint).not.toHaveBeenCalled();
+        expect(service.removeMember).not.toHaveBeenCalled();
+      });
+
+      it('never writes the index entry of an already-present member when offline', async () => {
+        service.fetchSharedSession.mockResolvedValue(
+          makeShared({ members: [makeMember('a', 48.0, 2.0), newMember] }),
+        );
+        service.ensureConnected.mockRejectedValue(new SessionShareError('Offline', 'network'));
+
+        await expect(
+          useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+        ).rejects.toMatchObject({ code: 'network' });
+        expect(service.indexMember).not.toHaveBeenCalled();
+        expect(service.removeMember).not.toHaveBeenCalled();
+      });
+
+      it('checks the connection after the first read (which reopens an idle connection), before the first write', async () => {
+        service.fetchSharedSession
+          .mockResolvedValueOnce(makeShared())
+          .mockResolvedValueOnce(makeShared({ members: [makeMember('a', 48.0, 2.0), newMember] }));
+
+        await useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+
+        const fetchOrder = service.fetchSharedSession.mock.invocationCallOrder[0] ?? 0;
+        const connectedOrder = service.ensureConnected.mock.invocationCallOrder[0] ?? 0;
+        const joinOrder = service.joinSharedSession.mock.invocationCallOrder[0] ?? 0;
+        expect(fetchOrder).toBeGreaterThan(0);
+        expect(fetchOrder).toBeLessThan(connectedOrder);
+        expect(connectedOrder).toBeLessThan(joinOrder);
+      });
+
+      it('reports the eligibility error, not network, for an ineligible session read offline', async () => {
+        service.fetchSharedSession.mockResolvedValue(null);
+        service.ensureConnected.mockRejectedValue(new SessionShareError('Offline', 'network'));
+
+        await expect(
+          useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+        ).rejects.toMatchObject({ code: 'not_found' });
+        expect(service.ensureConnected).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('timeout', () => {
+      beforeEach(() => {
+        jest.useFakeTimers();
+      });
+
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it('fails with network at JOIN_TIMEOUT_MS, not before', async () => {
+        service.fetchSharedSession.mockReturnValue(pending());
+        let settled = false;
+        const join = useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+        join.catch(() => undefined).finally(() => (settled = true));
+
+        await jest.advanceTimersByTimeAsync(JOIN_TIMEOUT_MS - 1);
+        expect(settled).toBe(false);
+        await jest.advanceTimersByTimeAsync(1);
+
+        await expect(join).rejects.toMatchObject({ code: 'network' });
+        expect(JOIN_TIMEOUT_MS).toBe(15_000);
+      });
+
+      it('removes nothing when the delay expires before the member write', async () => {
+        service.fetchSharedSession.mockReturnValue(pending());
+        const join = useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+        join.catch(() => undefined);
+
+        await jest.advanceTimersByTimeAsync(JOIN_TIMEOUT_MS);
+
+        await expect(join).rejects.toMatchObject({ code: 'network' });
+        expect(service.joinSharedSession).not.toHaveBeenCalled();
+        expect(service.removeMember).not.toHaveBeenCalled();
+      });
+
+      it('removes a new member whose write is still queued when the delay expires', async () => {
+        service.fetchSharedSession.mockResolvedValue(makeShared());
+        service.joinSharedSession.mockReturnValue(pending());
+        const join = useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+        join.catch(() => undefined);
+
+        await jest.advanceTimersByTimeAsync(JOIN_TIMEOUT_MS);
+
+        await expect(join).rejects.toMatchObject({ code: 'network' });
+        expect(service.removeMember).toHaveBeenCalledTimes(1);
+        expect(service.removeMember).toHaveBeenCalledWith(SESSION_ID, 'b');
+        // Issued after the member write: RTDB applies them in order, the removal wins.
+        const joinOrder = service.joinSharedSession.mock.invocationCallOrder[0] ?? 0;
+        const removeOrder = service.removeMember.mock.invocationCallOrder[0] ?? 0;
+        expect(joinOrder).toBeLessThan(removeOrder);
+        expect(service.updateMidpoint).not.toHaveBeenCalled();
+      });
+
+      it('never removes an already-present member whose index write is pending', async () => {
+        service.fetchSharedSession.mockResolvedValue(
+          makeShared({ members: [makeMember('a', 48.0, 2.0), newMember] }),
+        );
+        service.indexMember.mockReturnValue(pending());
+        const join = useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+        join.catch(() => undefined);
+
+        await jest.advanceTimersByTimeAsync(JOIN_TIMEOUT_MS);
+
+        await expect(join).rejects.toMatchObject({ code: 'network' });
+        expect(service.removeMember).not.toHaveBeenCalled();
+        expect(service.updateMidpoint).not.toHaveBeenCalled();
+      });
+
+      it('writes nothing more when the member write settles after the delay', async () => {
+        let resolveJoin: (() => void) | undefined;
+        service.fetchSharedSession.mockResolvedValue(makeShared());
+        service.joinSharedSession.mockReturnValue(
+          new Promise<void>((resolve) => {
+            resolveJoin = resolve;
+          }),
+        );
+        const join = useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+        join.catch(() => undefined);
+        await jest.advanceTimersByTimeAsync(JOIN_TIMEOUT_MS);
+        await expect(join).rejects.toMatchObject({ code: 'network' });
+
+        // The connection comes back: the queued write is acknowledged.
+        resolveJoin?.();
+        await jest.advanceTimersByTimeAsync(0);
+
+        expect(service.fetchSharedSession).toHaveBeenCalledTimes(1);
+        expect(service.updateMidpoint).not.toHaveBeenCalled();
+        expect(service.removeMember).toHaveBeenCalledTimes(1);
+      });
+
+      // Late resumptions: every awaited step can settle after the timeout fired, when the
+      // connection comes back. None of them may write anything more.
+      describe('a step that settles after the delay', () => {
+        /** A promise settled by hand, after the timeout. */
+        const deferred = <T>(): {
+          promise: Promise<T>;
+          resolve: (value: T) => void;
+          reject: (error: unknown) => void;
+        } => {
+          let resolve: (value: T) => void = () => undefined;
+          let reject: (error: unknown) => void = () => undefined;
+          const promise = new Promise<T>((res, rej) => {
+            resolve = res;
+            reject = rej;
+          });
+          return { promise, resolve, reject };
+        };
+
+        /** Starts a join and lets the timeout fire. */
+        const timedOutJoin = async (): Promise<void> => {
+          const join = useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+          join.catch(() => undefined);
+          await jest.advanceTimersByTimeAsync(JOIN_TIMEOUT_MS);
+          await expect(join).rejects.toMatchObject({ code: 'network' });
+        };
+
+        it('first read: no connection check and no member write', async () => {
+          const read = deferred<SharedSession | null>();
+          service.fetchSharedSession.mockReturnValueOnce(read.promise);
+          await timedOutJoin();
+
+          read.resolve(makeShared());
+          await jest.advanceTimersByTimeAsync(0);
+
+          expect(service.ensureConnected).not.toHaveBeenCalled();
+          expect(service.joinSharedSession).not.toHaveBeenCalled();
+          expect(service.removeMember).not.toHaveBeenCalled();
+        });
+
+        it('connection check: no member write', async () => {
+          const connected = deferred<void>();
+          service.fetchSharedSession.mockResolvedValue(makeShared());
+          service.ensureConnected.mockReturnValueOnce(connected.promise);
+          await timedOutJoin();
+
+          connected.resolve();
+          await jest.advanceTimersByTimeAsync(0);
+
+          expect(service.joinSharedSession).not.toHaveBeenCalled();
+          expect(service.indexMember).not.toHaveBeenCalled();
+          expect(service.removeMember).not.toHaveBeenCalled();
+        });
+
+        it('re-read after the member write: no midpoint write', async () => {
+          const reread = deferred<SharedSession | null>();
+          service.fetchSharedSession
+            .mockResolvedValueOnce(makeShared())
+            .mockReturnValueOnce(reread.promise);
+          await timedOutJoin();
+
+          reread.resolve(makeShared({ members: [makeMember('a', 48.0, 2.0), newMember] }));
+          await jest.advanceTimersByTimeAsync(0);
+
+          expect(service.updateMidpoint).not.toHaveBeenCalled();
+          expect(service.removeMember).toHaveBeenCalledTimes(1);
+        });
+
+        it('failed midpoint write then null re-read: no second removal', async () => {
+          const update = deferred<void>();
+          service.fetchSharedSession
+            .mockResolvedValueOnce(makeShared())
+            .mockResolvedValueOnce(makeShared({ members: [makeMember('a', 48.0, 2.0), newMember] }))
+            .mockResolvedValueOnce(null);
+          service.updateMidpoint.mockReturnValueOnce(update.promise);
+          await timedOutJoin();
+          expect(service.removeMember).toHaveBeenCalledTimes(1);
+
+          update.reject(new SessionShareError('denied', 'permission_denied'));
+          await jest.advanceTimersByTimeAsync(0);
+
+          expect(service.fetchSharedSession).toHaveBeenCalledTimes(3);
+          expect(service.removeMember).toHaveBeenCalledTimes(1);
+        });
+
+        it('successful midpoint write: the join is not logged as a success', async () => {
+          const logSpy = jest.spyOn(console, 'log').mockImplementation();
+          const update = deferred<void>();
+          service.fetchSharedSession
+            .mockResolvedValueOnce(makeShared())
+            .mockResolvedValueOnce(
+              makeShared({ members: [makeMember('a', 48.0, 2.0), newMember] }),
+            );
+          service.updateMidpoint.mockReturnValueOnce(update.promise);
+          await timedOutJoin();
+
+          update.resolve();
+          await jest.advanceTimersByTimeAsync(0);
+
+          const joinedLogs = logSpy.mock.calls.filter(([line]) =>
+            String(line).includes('Joined shared session'),
+          );
+          expect(joinedLogs).toHaveLength(0);
+          logSpy.mockRestore();
+        });
+      });
+
+      it('removes a new member when the delay expires during the midpoint write (accepted limit)', async () => {
+        service.fetchSharedSession
+          .mockResolvedValueOnce(makeShared())
+          .mockResolvedValueOnce(makeShared({ members: [makeMember('a', 48.0, 2.0), newMember] }));
+        service.updateMidpoint.mockReturnValue(pending());
+        const join = useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+        join.catch(() => undefined);
+
+        await jest.advanceTimersByTimeAsync(JOIN_TIMEOUT_MS);
+
+        await expect(join).rejects.toMatchObject({ code: 'network' });
+        expect(service.removeMember).toHaveBeenCalledWith(SESSION_ID, 'b');
+      });
+
+      it('clears its timer when the join settles first (no late removal)', async () => {
+        service.fetchSharedSession
+          .mockResolvedValueOnce(makeShared())
+          .mockResolvedValueOnce(makeShared({ members: [makeMember('a', 48.0, 2.0), newMember] }));
+
+        await useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+        expect(jest.getTimerCount()).toBe(0);
+        await jest.advanceTimersByTimeAsync(JOIN_TIMEOUT_MS);
+
+        expect(service.removeMember).not.toHaveBeenCalled();
+      });
+
+      it('clears its timer when the join fails first', async () => {
+        service.fetchSharedSession.mockResolvedValue(null);
+
+        await expect(
+          useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW }),
+        ).rejects.toMatchObject({ code: 'not_found' });
+
+        expect(jest.getTimerCount()).toBe(0);
+      });
+
+      it('fails checkEligibility with network when the read never answers, writing nothing', async () => {
+        service.fetchSharedSession.mockReturnValue(pending());
+        const check = useCase.checkEligibility({ sessionId: SESSION_ID, now: NOW });
+        check.catch(() => undefined);
+
+        await jest.advanceTimersByTimeAsync(JOIN_TIMEOUT_MS);
+
+        await expect(check).rejects.toMatchObject({ code: 'network' });
+        expect(service.joinSharedSession).not.toHaveBeenCalled();
+        expect(service.indexMember).not.toHaveBeenCalled();
+        expect(service.removeMember).not.toHaveBeenCalled();
+      });
+
+      it('clears the checkEligibility timer when the read answers first', async () => {
+        service.fetchSharedSession.mockResolvedValue(makeShared());
+
+        await useCase.checkEligibility({ sessionId: SESSION_ID, now: NOW });
+
+        expect(jest.getTimerCount()).toBe(0);
       });
     });
   });

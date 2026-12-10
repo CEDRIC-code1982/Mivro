@@ -1,12 +1,43 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-12-10 (robustesse F5 : re-jonction d'un membre non indexé, fin de
-> session sans midpoint). Avant : 2026-12-10, intégration de `develop` dans `fix/a11y-003-hints`.
+> Dernière mise à jour : 2026-12-10 (garde de la jonction : hors ligne et délai de 15 s). Avant :
+> 2026-12-10, robustesse F5 : re-jonction d'un membre non indexé, fin de session sans midpoint.
+> Avant : 2026-12-10, intégration de `develop` dans `fix/a11y-003-hints`.
 > Avant : 2026-12-07, intégration de `fix/ios-sdk-27` dans `develop`, journal renuméroté J-076 et J-077 ;
 > pods iOS en frameworks statiques pour FirebaseAuth, J-078. Avant : 2026-12-04, finitions de docs
 > obsolètes. Avant : 2026-12-03, index `memberUids`, ADR-019 ; tests des règles RTDB sur
 > l'émulateur, ADR-018 ; correctif `publishLocation`, J-072.
+
+## Garde de la jonction (2026-12-10, branche `fix/garde-jonction`)
+
+Reste P3 de la revue de `fix/robustesse-f5` : hors ligne, le client RTDB met les écritures en
+file et leur promesse reste en attente, si bien qu'une jonction pouvait bloquer l'indicateur de
+chargement de `JoinSessionScreen` jusqu'au retour du réseau.
+
+- **Hors ligne** : nouvelle méthode de port `ensureConnected` ; `FirebaseSessionShareService` lit
+  `.info/connected` (helper privé `assertConnected`, partagé avec `deleteSharedSession`).
+  `JoinSessionUseCase` l'appelle après sa première lecture, juste avant la première écriture :
+  hors ligne → `network`, sans rien écrire. Après la lecture et non avant (revue du lot) : les SDK
+  natifs ferment une connexion inactive depuis environ une minute et seule une opération serveur
+  la rouvre, si bien qu'un invité resté plus d'une minute sur l'écran de choix aurait été refusé
+  alors qu'il était en ligne. Hors ligne, l'échec arrive donc au plus tard au bout du délai.
+- **Délai de garde** : toute la jonction est bornée par `JOIN_TIMEOUT_MS` (15 s, comme la
+  suppression) → `network`. Après le délai, le use case n'émet plus aucune écriture ; si
+  l'écriture d'un nouveau membre était partie, il émet `removeMember` (best-effort) pour la
+  compenser. Un membre déjà présent n'est jamais retiré. Limite acceptée : un délai qui expire
+  après l'envoi d'`updateMidpoint` peut laisser un midpoint qui compte encore le membre retiré.
+- **Vérification avant le choix** : `checkEligibility` est bornée par le même délai ; son échec
+  (`network`) laisse `useJoinEligibility` proposer le choix du point de départ (fail-open).
+- **Tests** : `JoinSessionUseCase.test.ts` (4 cas hors ligne, 15 en fake timers : délai, retrait,
+  nettoyage du timer, et chaque étape qui reprend après le délai sans rien écrire ; chacun des
+  six gardes, retiré à la main, fait échouer un test), `FirebaseSessionShareService.test.ts`
+  (`ensureConnected`) ; `expectNoPortWrite` de `JoinSessionScreen.test.tsx` couvre aussi
+  `indexMember`.
+- **À vérifier sur appareil** (Cédric) : mode avion avant la jonction (erreur réseau, au plus
+  15 s), coupure pendant la jonction (erreur au bout de 15 s), et **attendre 70 s sur l'écran de
+  choix avant « Rejoindre »** (la jonction doit passer). Le comportement de `get` hors ligne avec
+  RNFirebase n'est pas documenté ; le délai le couvre dans tous les cas.
 
 ## Robustesse F5 (2026-12-10, branche `fix/robustesse-f5`)
 
@@ -1135,7 +1166,7 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 | ---------------------------------- | ---------------------------------------------------------------------- |
 | Fichiers code (`src/`, hors tests) | 124                                                                    |
 | Suites de tests                    | 98                                                                     |
-| Tests (cas) — `npm run check`      | 1959                                                                   |
+| Tests (cas) — `npm run check`      | 1983                                                                   |
 | Entités core                       | 9                                                                      |
 | Ports                              | 10 (+`IAnonymousAuthService`, 2026-11-30)                              |
 | Use cases                          | 9                                                                      |

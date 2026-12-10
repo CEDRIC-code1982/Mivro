@@ -190,6 +190,26 @@ export interface ISessionShareService {
   indexMember(sessionId: string, memberId: string): Promise<void>;
 
   /**
+   * [ADDED] Checks that the client is connected to the backend, without reading nor writing any
+   * session data.
+   *
+   * Offline, the RTDB client queues writes and their promises stay pending until the connection
+   * comes back: a write issued offline is applied later, after the user has seen a failure.
+   * `JoinSessionUseCase` calls this method before its first write, so a join attempted offline
+   * fails and queues nothing.
+   *
+   * Only reports the current state, it does not open a connection: the native clients close an
+   * idle connection (no listener, read or write for about a minute), and the state then stays
+   * `false` until a server operation reopens it. Call it after such an operation (the join calls
+   * it after its first read), never as the very first call.
+   *
+   * @returns A promise that resolves when the client is connected
+   * @throws {SessionShareError} `network` when the client is offline, or the mapped error if the
+   *         connection state cannot be read
+   */
+  ensureConnected(): Promise<void>;
+
+  /**
    * Deletes the shared session (GDPR — end of session).
    *
    * Idempotent: does not throw if the session no longer exists.
