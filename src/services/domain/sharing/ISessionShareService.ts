@@ -151,9 +151,11 @@ export interface ISessionShareService {
    * Removes one member (and so its start point, an exact address) from a
    * shared session's roster (GDPR).
    *
-   * Best-effort and **never rejects**: the returned promise always resolves,
-   * whether the member node was removed, was already missing (idempotent), or
-   * could not be removed at all. It is the cleanup step of a join that lost
+   * Best-effort and **never rejects**: the returned promise resolves whether
+   * the member node was removed, was already missing (idempotent), or could
+   * not be removed at all. [MODIFIED] It may stay pending while the device is
+   * offline (the RTDB client queues the write until the connection comes
+   * back); no timeout is applied here. It is the cleanup step of a join that lost
    * the race against the session's deletion: `JoinSessionUseCase` calls it
    * right after having written `members/{memberId}` and re-read a session
    * that no longer exists, then throws `not_found`. A failed removal must not
@@ -164,9 +166,28 @@ export interface ISessionShareService {
    *
    * @param sessionId - Session identifier
    * @param memberId - Identifier of the member to remove
-   * @returns A promise that always resolves
+   * @returns A promise that never rejects (pending while offline)
    */
   removeMember(sessionId: string, memberId: string): Promise<void>;
+
+  /**
+   * [ADDED] Writes the caller's `memberUids/{uid}` index entry alone (ADR-019), naming a member
+   * node that already exists and carries the caller's uid.
+   *
+   * Repairs a member who joined before the index existed: `JoinSessionUseCase` does not write an
+   * already-present member again, so without this entry the rules would refuse its midpoint
+   * update until the session expires. Rewriting an entry that is already there is a no-op.
+   *
+   * Best-effort and **never rejects**, like `removeMember`: a refused write (member node of
+   * another uid, session deleted meanwhile) or a network failure leaves the join to go on, and
+   * the midpoint update that follows decides. Implementations absorb their own errors. Like
+   * `removeMember`, it may stay pending while the device is offline (queued RTDB write).
+   *
+   * @param sessionId - Session identifier
+   * @param memberId - Identifier of the caller's existing member node
+   * @returns A promise that never rejects (pending while offline)
+   */
+  indexMember(sessionId: string, memberId: string): Promise<void>;
 
   /**
    * Deletes the shared session (GDPR — end of session).

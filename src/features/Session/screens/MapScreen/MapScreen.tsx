@@ -296,6 +296,39 @@ const MapScreen: React.FC = () => {
     setIsListVisible(false);
   }, []);
 
+  // [ADDED] "Fin de session côté propriétaire": owner of a shared session only. Disabled with a
+  // spinner while the remote deletion is in progress.
+  // [FIXED] Also kept while isEnding: the button must not vanish mid-deletion if the shared state
+  // changes before the server answers.
+  // [MODIFIED] Built once here: rendered by the computed map (case 3) and by "Calculation pending"
+  // (case 2), so the owner of a shared session without a midpoint can still end it.
+  const endSessionButton =
+    canEndSession || isEnding ? (
+      <Pressable
+        onPress={handleEndSession}
+        disabled={isEnding}
+        style={({ pressed }) => [
+          styles.actionButton,
+          styles.dangerButton,
+          pressed ? styles.dangerButtonPressed : undefined,
+          isEnding ? styles.dangerButtonDisabled : undefined,
+        ]}
+        accessibilityRole="button"
+        accessibilityLabel={t('share:end.action')}
+        accessibilityHint={t('share:end.actionHint')}
+        accessibilityState={{ disabled: isEnding, busy: isEnding }}
+        testID="map-btn-end-session"
+      >
+        {isEnding ? (
+          <ActivityIndicator color={theme.color.text.onBrand} testID="map-end-session-loading" />
+        ) : (
+          <Text variant="small" weight="semibold" color="onBrand">
+            {t('share:end.action')}
+          </Text>
+        )}
+      </Pressable>
+    ) : null;
+
   // ─── Case 1: no session ────────────────────────────────────
   // [MODIFIED] "Brouillon vide sur la Carte": a session without any participant counts as no
   // session, whatever its status. The Create tab recreates an empty draft as soon as the session
@@ -319,16 +352,40 @@ const MapScreen: React.FC = () => {
   }
 
   // ─── Case 2: session not computed yet ──────────────────────
+  // [MODIFIED] Scrollable (A11Y-004): with the end action and its failure message added below, the
+  // content can overflow a small screen at Dynamic Type 200%.
   if (session.status !== 'computed' || !session.midpoint || !session.midpointRadius) {
     return (
-      <View style={styles.emptyContainer} testID="map-screen-not-computed">
+      <ScrollView
+        style={styles.root}
+        contentContainerStyle={styles.notComputedContent}
+        testID="map-screen-not-computed"
+      >
         <EmptyState
           icon={MapPin}
           title={t('notComputed.title')}
           description={t('notComputed.description')}
           testID="map-empty-not-computed"
         />
-      </View>
+        {/* [ADDED] Owner of a shared session without a midpoint (roster emptied, or never
+            computed): the end action and its failure message (ERR-003) stay reachable. */}
+        {endSessionButton !== null && (
+          <View style={styles.notComputedActions}>
+            {endErrorMessage !== null && (
+              <Text
+                variant="small"
+                color="error"
+                accessibilityRole="alert"
+                accessibilityLiveRegion="polite"
+                testID="map-end-session-error"
+              >
+                {endErrorMessage}
+              </Text>
+            )}
+            {endSessionButton}
+          </View>
+        )}
+      </ScrollView>
     );
   }
 
@@ -489,38 +546,8 @@ const MapScreen: React.FC = () => {
               </Text>
             </Pressable>
 
-            {/* [ADDED] "Fin de session côté propriétaire": owner of a shared session only.
-                Disabled with a spinner while the remote deletion is in progress.
-                [FIXED] Also kept while isEnding: the button must not vanish mid-deletion if the
-                shared state changes before the server answers. */}
-            {(canEndSession || isEnding) && (
-              <Pressable
-                onPress={handleEndSession}
-                disabled={isEnding}
-                style={({ pressed }) => [
-                  styles.actionButton,
-                  styles.dangerButton,
-                  pressed ? styles.dangerButtonPressed : undefined,
-                  isEnding ? styles.dangerButtonDisabled : undefined,
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel={t('share:end.action')}
-                accessibilityHint={t('share:end.actionHint')}
-                accessibilityState={{ disabled: isEnding, busy: isEnding }}
-                testID="map-btn-end-session"
-              >
-                {isEnding ? (
-                  <ActivityIndicator
-                    color={theme.color.text.onBrand}
-                    testID="map-end-session-loading"
-                  />
-                ) : (
-                  <Text variant="small" weight="semibold" color="onBrand">
-                    {t('share:end.action')}
-                  </Text>
-                )}
-              </Pressable>
-            )}
+            {/* [MODIFIED] "End session" button, built once above (also rendered by case 2). */}
+            {endSessionButton}
 
             {/* [ADDED] F4 — share / stop sharing my position (GDPR).
                 [FIXED] Label/state based on hasSharingConsent (ACTIVE sharing), not on
@@ -666,6 +693,19 @@ const buildStyles = (theme: Theme, bottomInset: number) =>
       justifyContent: 'center',
       alignItems: 'center',
       backgroundColor: theme.color.surface.primary,
+    },
+    // [ADDED] "Calculation pending" scroll content: centered while it fits, scrollable beyond
+    notComputedContent: {
+      flexGrow: 1,
+      justifyContent: 'center',
+      alignItems: 'center',
+      paddingVertical: theme.spacing.lg,
+    },
+    // [ADDED] End action under "Calculation pending" (owner of a shared session)
+    notComputedActions: {
+      alignSelf: 'stretch',
+      gap: theme.spacing.sm,
+      paddingHorizontal: theme.spacing.lg,
     },
     footer: {
       position: 'absolute',

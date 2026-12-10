@@ -18,7 +18,8 @@
  *              the member node and its `memberUids/<uid>` entry in one multi-path update; the
  *              midpoint is open to the owner and to an indexed member only, and `meta` is
  *              rewritten by its owner only. The two known gaps of the previous lot are now
- *              `assertFails`.
+ *              `assertFails`. [ADDED] `indexMember` writes the entry alone for a member already
+ *              present, and is refused on a deleted session.
  *
  * @module services/infra/realtime/databaseRules.rules.test
  */
@@ -459,6 +460,35 @@ describe('database.rules.json — memberUids index', () => {
     await seed();
 
     await assertFails(dbAs(STRANGER_UID).ref(memberUidPath(GUEST_UID)).remove());
+  });
+
+  // [ADDED] `indexMember` — a guest who joined before the index existed re-joins: the entry is
+  // written alone, then its midpoint update passes.
+  it('accepts the entry alone for a member already present, then its midpoint', async () => {
+    await seed();
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context.database().ref(memberUidPath(GUEST_UID)).remove();
+    });
+    const db = dbAs(GUEST_UID);
+
+    await assertSucceeds(
+      db.ref(sessionPath).update({ [`memberUids/${GUEST_UID}`]: GUEST_MEMBER_ID }),
+    );
+    await assertSucceeds(
+      db.ref(metaPath).update({ midpoint: LYON, midpointRadius: RADIUS_METERS }),
+    );
+  });
+
+  // [ADDED] `indexMember` on a session deleted meanwhile: no orphan entry is left.
+  it('refuses the entry alone on a deleted session', async () => {
+    await seed();
+    await assertSucceeds(dbAs(OWNER_UID).ref(sessionPath).remove());
+
+    await assertFails(
+      dbAs(GUEST_UID)
+        .ref(sessionPath)
+        .update({ [`memberUids/${GUEST_UID}`]: GUEST_MEMBER_ID }),
+    );
   });
 });
 

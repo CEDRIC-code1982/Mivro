@@ -1,11 +1,33 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-12-10 (intégration de `develop` dans `fix/a11y-003-hints`). Avant :
-> 2026-12-07, intégration de `fix/ios-sdk-27` dans `develop`, journal renuméroté J-076 et J-077 ;
+> Dernière mise à jour : 2026-12-10 (robustesse F5 : re-jonction d'un membre non indexé, fin de
+> session sans midpoint). Avant : 2026-12-10, intégration de `develop` dans `fix/a11y-003-hints`.
+> Avant : 2026-12-07, intégration de `fix/ios-sdk-27` dans `develop`, journal renuméroté J-076 et J-077 ;
 > pods iOS en frameworks statiques pour FirebaseAuth, J-078. Avant : 2026-12-04, finitions de docs
 > obsolètes. Avant : 2026-12-03, index `memberUids`, ADR-019 ; tests des règles RTDB sur
 > l'émulateur, ADR-018 ; correctif `publishLocation`, J-072.
+
+## Robustesse F5 (2026-12-10, branche `fix/robustesse-f5`)
+
+Deux restes de la revue du lot `memberUids` et de `fix/finitions-f5` :
+
+- **Re-jonction d'un membre non indexé** : un invité arrivé avant l'index `memberUids` (ADR-019)
+  n'avait pas d'entrée, et la jonction échouait jusqu'à l'expiration de la session (midpoint
+  refusé par les règles). Nouvelle méthode de port `indexMember` (best-effort, ne rejette
+  jamais), implémentée par `FirebaseSessionShareService` : elle écrit `memberUids/<uid>` seul.
+  `JoinSessionUseCase` l'appelle pour un membre déjà présent, avant la relecture. Un refus laisse
+  `updateMidpoint` trancher ; le rollback ne retire jamais un membre antérieur à la jonction.
+  Deux cas émulateur dans `databaseRules.rules.test.ts` (entrée seule acceptée puis midpoint ;
+  entrée refusée sur une session supprimée), à lancer avec `npm run test:rules`.
+- **Fin de session sans midpoint** : le propriétaire d'une session partagée vidée ou jamais
+  calculée voyait « Calcul en attente » sans bouton « Terminer la session ». Le bouton est
+  maintenant construit une fois et rendu aussi sur cet écran, avec son message d'échec. L'écran
+  « Calcul en attente » devient défilant (`ScrollView`), pour que le bouton reste atteignable
+  avec Dynamic Type à 200 % (A11Y-004, à vérifier sur appareil).
+- **Correctifs de revue** : la TSDoc de `indexMember` et `removeMember` ne promet plus une
+  résolution systématique (hors ligne, la promesse reste en attente) ; le délai de garde sur la
+  jonction entière est reporté au TODO (P3).
 
 ## Intégration de `develop` dans `fix/a11y-003-hints` (2026-12-10)
 
@@ -1113,7 +1135,7 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 | ---------------------------------- | ---------------------------------------------------------------------- |
 | Fichiers code (`src/`, hors tests) | 124                                                                    |
 | Suites de tests                    | 98                                                                     |
-| Tests (cas) — `npm run check`      | 1944                                                                   |
+| Tests (cas) — `npm run check`      | 1959                                                                   |
 | Entités core                       | 9                                                                      |
 | Ports                              | 10 (+`IAnonymousAuthService`, 2026-11-30)                              |
 | Use cases                          | 9                                                                      |

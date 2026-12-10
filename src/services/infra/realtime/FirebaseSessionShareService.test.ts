@@ -22,7 +22,8 @@
  *
  *              [ADDED] `memberUids` index (ADR-019): join writes the member node and the
  *              `memberUids/<uid>` entry in one multi-path update at the session node, and
- *              removeMember clears both in one multi-path update.
+ *              removeMember clears both in one multi-path update. [ADDED] indexMember writes the
+ *              `memberUids/<uid>` entry alone and never rejects.
  *
  * @module services/infra/realtime/FirebaseSessionShareService.test
  */
@@ -941,6 +942,90 @@ describe('FirebaseSessionShareService', () => {
       const bare = new FirebaseSessionShareService(authService);
 
       await expect(bare.removeMember(SESSION_ID, MEMBER_ID)).resolves.toBeUndefined();
+    });
+  });
+
+  // ─── indexMember ──────────────────────────────────────────
+  // [ADDED] ADR-019 — re-join of a member who joined before the index existed.
+  describe('indexMember', () => {
+    const sessionPath = `sessions/${SESSION_ID}`;
+    let warnSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      warnSpy = jest.spyOn(console, 'warn').mockImplementation();
+    });
+
+    it('writes only the caller memberUids entry, at the session node', async () => {
+      await expect(service.indexMember(SESSION_ID, MEMBER_ID)).resolves.toBeUndefined();
+
+      expect(mockRef).toHaveBeenCalledWith({ __mockDatabase: true }, sessionPath);
+      expect(mockUpdate).toHaveBeenCalledTimes(1);
+      expect(mockUpdate).toHaveBeenCalledWith(
+        { __mockRef: true, path: sessionPath },
+        { [`memberUids/${UID}`]: MEMBER_ID },
+      );
+      expect(crashReporter.captureException).not.toHaveBeenCalled();
+    });
+
+    it('waits for the identity before writing', async () => {
+      await service.indexMember(SESSION_ID, MEMBER_ID);
+
+      const signInOrder = authService.ensureSignedIn.mock.invocationCallOrder[0] ?? Number.NaN;
+      const writeOrder = mockUpdate.mock.invocationCallOrder[0] ?? Number.NaN;
+      expect(signInOrder).toBeLessThan(writeOrder);
+    });
+
+    it('resolves without writing nor reporting when the sign-in fails', async () => {
+      authService.ensureSignedIn.mockRejectedValue(authFailure());
+
+      await expect(service.indexMember(SESSION_ID, MEMBER_ID)).resolves.toBeUndefined();
+
+      expect(mockUpdate).not.toHaveBeenCalled();
+      expect(crashReporter.captureException).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('code: auth_unavailable'));
+    });
+
+    it('resolves and reports when the rules refuse the entry', async () => {
+      mockUpdate.mockRejectedValue(new Error('permission denied'));
+
+      await expect(service.indexMember(SESSION_ID, MEMBER_ID)).resolves.toBeUndefined();
+
+      expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+      expect(crashReporter.captureException).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'permission_denied' }),
+        { tags: { feature: 'share' }, extra: { code: 'permission_denied' } },
+      );
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('code: permission_denied'));
+    });
+
+    it('resolves even when the crash reporter throws', async () => {
+      mockUpdate.mockRejectedValue(new Error('network unavailable'));
+      crashReporter.captureException.mockImplementationOnce(() => {
+        throw new Error('crash reporter down');
+      });
+
+      await expect(service.indexMember(SESSION_ID, MEMBER_ID)).resolves.toBeUndefined();
+    });
+
+    it('resolves when Firebase is not configured (db() throws)', async () => {
+      mockGetDatabase.mockImplementation(() => {
+        throw new Error('No Firebase App "[DEFAULT]" has been created');
+      });
+
+      await expect(service.indexMember(SESSION_ID, MEMBER_ID)).resolves.toBeUndefined();
+
+      expect(mockUpdate).not.toHaveBeenCalled();
+      expect(crashReporter.captureException).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'not_configured' }),
+        expect.objectContaining({ tags: { feature: 'share' } }),
+      );
+    });
+
+    it('resolves on failure without a crash reporter', async () => {
+      mockUpdate.mockRejectedValue(new Error('permission denied'));
+      const bare = new FirebaseSessionShareService(authService);
+
+      await expect(bare.indexMember(SESSION_ID, MEMBER_ID)).resolves.toBeUndefined();
     });
   });
 

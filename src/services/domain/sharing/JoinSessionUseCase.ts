@@ -7,7 +7,8 @@
  *              2. **checks eligibility** (not found, expired, closed, full) through the
  *                 shared pure rules of `joinEligibility` (also used by `checkEligibility`)
  *              3. adds the current user as a `member` (start point), unless
- *                 already present
+ *                 already present; [ADDED] an already-present member only gets
+ *                 its `memberUids` index entry written again (ADR-019)
  *              4. **re-reads the real roster** (anti "lost update" on concurrent
  *                 join); if the session is gone by then, removes the member
  *                 just written (new member only) and throws `not_found`
@@ -142,7 +143,14 @@ export class JoinSessionUseCase {
     const { alreadyMember } = eligibility;
 
     // 3. Add the member (collaborative start point).
-    if (!alreadyMember) {
+    //    [MODIFIED] An already-present member is not written again, but its `memberUids/<uid>`
+    //    index entry is (ADR-019): a member who joined before the index existed has none, and
+    //    the rules would refuse its `updateMidpoint` below until the session expires. Best-effort
+    //    (`indexMember` never rejects): on failure the midpoint update decides. Nothing to undo
+    //    on a deleted session: the rules refuse an entry whose member node is gone.
+    if (alreadyMember) {
+      await this.shareService.indexMember(sessionId, member.memberId);
+    } else {
       await this.shareService.joinSharedSession(sessionId, member);
     }
 

@@ -436,6 +436,76 @@ describe('MapScreen integration', () => {
     });
   });
 
+  // [ADDED] Owner of a shared session without a midpoint: "Calculation pending" used to drop the
+  // "End session" button, so the owner could not end it.
+  describe('shared session without a midpoint', () => {
+    const ownerShared = {
+      isShared: true,
+      isOwner: true,
+      sessionId: 'session-001',
+      link: 'mivro://session/session-001',
+      status: 'synced' as const,
+    };
+
+    it('shows "End session" under "Calcul en attente" to the owner of an emptied roster', () => {
+      useSessionStore.setState({ session: { ...draftSession, participants: [] } });
+      useSharedSessionStore.setState(ownerShared);
+
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      expect(screen.getByTestId('map-screen-not-computed')).toBeTruthy();
+      expect(screen.getByTestId('map-btn-end-session')).toBeTruthy();
+    });
+
+    it('opens the end confirmation from "Calcul en attente"', () => {
+      useSessionStore.setState({ session: draftSession });
+      useSharedSessionStore.setState(ownerShared);
+
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+      fireEvent.press(screen.getByTestId('map-btn-end-session'));
+
+      expect(alertSpy).toHaveBeenCalledWith(
+        'Terminer la session ?',
+        'La session sera supprimée pour tous les participants.',
+        expect.any(Array),
+      );
+    });
+
+    it('shows the end failure under "Calcul en attente" (ERR-003)', () => {
+      useSessionStore.setState({ session: draftSession });
+      useSharedSessionStore.setState({ ...ownerShared, endErrorCode: 'network' });
+
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      expect(screen.getByTestId('map-screen-not-computed')).toBeTruthy();
+      expect(screen.getByTestId('map-end-session-error')).toHaveTextContent(
+        'Connexion perdue : la session n’a pas pu être terminée.',
+      );
+    });
+
+    it('keeps the busy button while the end is in progress', () => {
+      useSessionStore.setState({ session: draftSession });
+      useSharedSessionStore.setState({ ...ownerShared, isEnding: true });
+
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      expect(screen.getByTestId('map-screen-not-computed')).toBeTruthy();
+      expect(screen.getByTestId('map-end-session-loading')).toBeTruthy();
+      expect(screen.getByTestId('map-btn-end-session')).toBeDisabled();
+    });
+
+    it('does not show "End session" to a member of the shared session', () => {
+      useSessionStore.setState({ session: draftSession });
+      useSharedSessionStore.setState({ ...ownerShared, isOwner: false });
+
+      render(<MapScreen />, { wrapper: createQueryClientWrapper() });
+
+      expect(screen.getByTestId('map-screen-not-computed')).toBeTruthy();
+      expect(screen.queryByTestId('map-btn-end-session')).toBeNull();
+      expect(screen.queryByTestId('map-end-session-error')).toBeNull();
+    });
+  });
+
   it('shows SessionMapView and footer when session is computed', () => {
     useSessionStore.setState({ session: computedSession });
 
