@@ -37,6 +37,7 @@ import type { RealtimeParticipant } from '@entities/RealtimeParticipant';
  * @param midpoint — midpoint coordinates
  * @param radius — zone radius in meters
  * @param edgePadding — padding for fitToCoordinates (default 80)
+ * @param accessibilityHint — translated hint read after the map label (A11Y-003)
  * @param testID — test identifier
  */
 export interface SessionMapViewProps {
@@ -60,6 +61,14 @@ export interface SessionMapViewProps {
    * textual alternative).
    */
   readonly accessibilityLabel?: string;
+  /**
+   * Translated accessibility hint read after the map label (A11Y-003).
+   *
+   * Only applied together with `accessibilityLabel`, since the container is
+   * an accessible element only in that case. The parent uses it to point to
+   * its textual alternative (list view).
+   */
+  readonly accessibilityHint?: string;
   readonly testID?: string;
 }
 
@@ -76,6 +85,7 @@ const SessionMapView: React.FC<SessionMapViewProps> = ({
   liveParticipants = [],
   edgePadding = 80,
   accessibilityLabel,
+  accessibilityHint,
   testID,
 }) => {
   const theme = useTheme();
@@ -111,6 +121,7 @@ const SessionMapView: React.FC<SessionMapViewProps> = ({
         accessible: true,
         accessibilityRole: 'image' as const,
         accessibilityLabel,
+        ...(accessibilityHint != null && { accessibilityHint }),
       })}
     >
       <MapView
@@ -142,6 +153,7 @@ const SessionMapView: React.FC<SessionMapViewProps> = ({
             coordinate={participant.startLocation.coordinates}
             anchor={{ x: 0.5, y: 0.5 }}
             accessibilityLabel={`${participant.displayName}, ${participant.startLocation.formattedAddress}`}
+            accessibilityHint={t('markers.participantHint')}
             testID={testID ? `${testID}-marker-${participant.id}` : undefined}
           >
             <View style={[styles.markerCircle, styles.participantMarker]}>
@@ -158,6 +170,7 @@ const SessionMapView: React.FC<SessionMapViewProps> = ({
           coordinate={midpoint}
           anchor={{ x: 0.5, y: 0.5 }}
           accessibilityLabel={t('markers.midpoint')}
+          accessibilityHint={t('markers.midpointHint')}
           testID={testID ? `${testID}-marker-midpoint` : undefined}
         >
           <View style={[styles.markerCircle, styles.midpointMarker]}>

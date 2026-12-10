@@ -23,9 +23,11 @@
     "loadingTitle": "Connexion à la session…",
     "loadingDescription": "On récupère le point de rencontre et les participants.",
     "loadingAccessibilityLabel": "Connexion à la session en cours",
+    "loadingAccessibilityHint": "T'ajoute à la session et recalcule le point de rencontre",
     "successTitle": "Tu as rejoint la session",
     "successDescription": "Le point de rencontre a été recalculé avec ta position.",
     "openMap": "Voir la carte",
+    "openMapHint": "Ouvre la carte de la session que tu viens de rejoindre",
     "retry": "Réessayer",
     "retryHint": "Relance la connexion à la session avec le même point de départ",
     "cancel": "Annuler",
@@ -33,6 +35,7 @@
     "checkingTitle": "Vérification de la session…",
     "checkingDescription": "On vérifie que l'invitation est toujours valide.",
     "checkingAccessibilityLabel": "Vérification de la session en cours",
+    "checkingAccessibilityHint": "Vérifie que l'invitation est toujours valide avant de te proposer de rejoindre",
     "recheckHint": "Vérifie à nouveau si la session peut être rejointe"
   },
   "startPointErrors": {
@@ -47,12 +50,12 @@
     "message": "Cette session est terminée ou a expiré. Les adresses des autres participants ont été effacées de ton appareil."
   },
   "sync": {
-    "error": "La session n'est plus synchronisée. {{reason}}"
+    "error": "La session n'est plus synchronisée. {{reason}}",
+    "retryHint": "Relance la synchronisation en direct de la session"
   },
   "end": {
     "action": "Terminer la session",
     "actionHint": "Supprime la session pour tous les participants, avec leurs adresses de départ",
-    "inProgress": "Fin de la session en cours",
     "confirmTitle": "Terminer la session ?",
     "confirmMessage": "La session sera supprimée pour tous les participants, avec leurs adresses de départ. Cette action est définitive.",
     "confirm": "Terminer",

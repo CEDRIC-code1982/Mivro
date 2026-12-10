@@ -58,7 +58,10 @@ jest.mock('@react-navigation/bottom-tabs', () => {
       }: {
         name: string;
         component: React.FC;
-        options?: { tabBarIcon?: (props: { focused: boolean }) => React.ReactNode };
+        options?: {
+          tabBarAccessibilityLabel?: string;
+          tabBarIcon?: (props: { focused: boolean }) => React.ReactNode;
+        };
       }) =>
         ReactMock.createElement(
           View,
@@ -66,10 +69,19 @@ jest.mock('@react-navigation/bottom-tabs', () => {
           ReactMock.createElement(Text, null, name),
           // [ADDED] Renders the tab icon in both states, otherwise the navigator's
           // tabBarIcon callbacks are never invoked.
+          // [MODIFIED] A11Y-003 — the icons sit inside a tab button carrying
+          // tabBarAccessibilityLabel, as BottomTabItem does in
+          // @react-navigation/bottom-tabs. Only the label is mocked: the real role
+          // depends on the platform ('button' on iOS, 'tab' elsewhere), so no test
+          // may rely on it here.
           options?.tabBarIcon
             ? ReactMock.createElement(
                 View,
-                { testID: `tab-icon-${name}` },
+                {
+                  testID: `tab-icon-${name}`,
+                  accessible: true,
+                  accessibilityLabel: options.tabBarAccessibilityLabel,
+                },
                 options.tabBarIcon({ focused: true }),
                 options.tabBarIcon({ focused: false }),
               )
@@ -154,8 +166,8 @@ describe('Navigation integration', () => {
     expect(screen.getByTestId('tab-screen-Profile')).toBeOnTheScreen();
   });
 
-  // ─── Tab icons (A11Y-003: a label on each icon) ───────────
-  it('renders an accessible icon for each of the 4 tabs, focused and unfocused', () => {
+  // ─── Tab buttons and icons (A11Y-003, D1: decorative icons) ─
+  it('labels the 4 tab buttons only, the icons adding no label of their own', () => {
     render(
       <QueryClientProvider client={createTestQueryClient()}>
         <NavigationContainer>
@@ -168,8 +180,14 @@ describe('Navigation integration', () => {
       expect(screen.getByTestId(`tab-icon-${tab}`)).toBeOnTheScreen();
     }
 
-    // Each icon is rendered twice (focused + unfocused) → 8 labels.
-    expect(screen.getAllByLabelText(/Carte|Sessions|Créer|Profil/)).toHaveLength(8);
+    // Each icon is rendered twice (focused + unfocused) but is hidden from
+    // screen readers since D1: only the tab buttons' tabBarAccessibilityLabel
+    // remains, one per tab.
+    expect(screen.getAllByLabelText(/Carte|Sessions|Créer|Profil/)).toHaveLength(4);
+    expect(screen.getByTestId('tab-icon-Map').props.accessibilityLabel).toBe('Carte');
+    expect(screen.getByTestId('tab-icon-Sessions').props.accessibilityLabel).toBe('Sessions');
+    expect(screen.getByTestId('tab-icon-Create').props.accessibilityLabel).toBe('Créer');
+    expect(screen.getByTestId('tab-icon-Profile').props.accessibilityLabel).toBe('Profil');
   });
 
   // ─── Bottom tabs container ────────────────────────────────

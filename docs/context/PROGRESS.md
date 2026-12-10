@@ -1,10 +1,65 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-12-07 (intégration de `fix/ios-sdk-27` dans `develop`, journal renuméroté J-076 et J-077 ; pods iOS en frameworks statiques pour FirebaseAuth, J-078). Avant : 2026-12-04 (finitions de docs obsolètes : piège `onDisconnect` aligné sur
-> J-072, note d'ADR-018, sections ⏳ du RUNBOOK). Avant : 2026-12-03, index `memberUids` : midpoint
-> réservé aux membres, `meta` à son propriétaire, ADR-019 ; tests des règles RTDB sur l'émulateur Firebase, ADR-018 ;
-> correctif `publishLocation`, J-072.
+> Dernière mise à jour : 2026-12-10 (intégration de `develop` dans `fix/a11y-003-hints`). Avant :
+> 2026-12-07, intégration de `fix/ios-sdk-27` dans `develop`, journal renuméroté J-076 et J-077 ;
+> pods iOS en frameworks statiques pour FirebaseAuth, J-078. Avant : 2026-12-04, finitions de docs
+> obsolètes. Avant : 2026-12-03, index `memberUids`, ADR-019 ; tests des règles RTDB sur
+> l'émulateur, ADR-018 ; correctif `publishLocation`, J-072.
+
+## Intégration de `develop` dans `fix/a11y-003-hints` (2026-12-10)
+
+La branche datait du 2026-11-16 ; `develop` avait avancé de plusieurs lots depuis. Conflits résolus :
+
+- **`JoinSessionScreen`** a quitté `features/Sharing/` pour `features/Session/` côté `develop`.
+  L'ancien fichier est supprimé, et les hints de la branche sont reportés sur le nouvel écran :
+  progressbar de chargement (`join.loadingAccessibilityHint`), bouton « Voir la carte »
+  (`join.openMapHint`). La progressbar de vérification, née sur `develop`, reçoit son hint
+  (`join.checkingAccessibilityHint`, FR/EN).
+- **`SessionMapView`** : la prop `accessibilityHint` de la branche est gardée ; les commentaires
+  du marqueur live prennent la version de `develop` (correctif J-067 des tokens `map.live*`).
+- **Test de navigation** : le `QueryClient` de test vient du helper `createTestQueryClient` de
+  `develop` ; les assertions des icônes d'onglet restent celles de la branche (icônes décoratives,
+  décision D1).
+- **`share.json`** FR/EN : clés de `develop` (vérification, fin de session, synchro) plus les
+  hints de la branche.
+- **Sites sans hint venus de `develop`** (décision de Cédric) : nouvelle copie FR/EN pour le
+  bouton « Réessayer » de l'abonnement temps réel (`MapScreen`, `share:sync.retryHint`) et le
+  bandeau d'état de la carte POI (`POIMapView`, `poi:mapView.statusHint`). L'indicateur de fin de
+  session, enfant du bouton « Terminer la session », perd son libellé (jamais lu, le bouton
+  annonce l'attente par `busy`) ; clé `share:end.inProgress` supprimée (JOURNAL J-079). La règle
+  `has-accessibility-hint` passe à 0 signalement sur `src/`.
+
+## Restes P3 d'A11Y-003 (2026-11-16, branche `fix/a11y-003-hints`)
+
+- **Marker POI** de la carte : il annonce la catégorie traduite (« Bistro A, Restaurants »), plus
+  l'enum brut.
+- **Bouton retour** de l'en-tête POI : clés propres `poi:header.back` / `header.backHint`, au lieu
+  d'emprunter celles de l'état vide.
+- **EN** : trois hints passés à la 3ᵉ personne (`addressHint`, `useGpsHint`,
+  `avatarPicker.selectHint`).
+- `cardLabel` de ParticipantCard classé sans objet. Le singulier des catégories est ajouté au TODO.
+
+## A11Y-003 — hints d'accessibilité (2026-11-16, branche `fix/a11y-003-hints`, commité `c6303e1`)
+
+Dette J-013 payée. Les 46 sites signalés par `react-native-a11y/has-accessibility-hint` ont été
+inventoriés, puis tranchés un par un par Cédric : 38 en code produit, 8 dans les tests.
+
+- **Hints FR/EN** posés par `t()` dans les écrans et les composants de feature, ou par une prop
+  pour les atoms et molecules du kit. Il y a 33 nouvelles clés, au style maison : tutoiement,
+  verbe à la 3ᵉ personne, sans répéter le libellé. Seuls 11 boutons avaient un libellé qui ne
+  disait pas ce que fait l'action ; pour les autres sites, le hint est demandé par la règle.
+- **Icône d'onglet décorative** : `TabBarIcon` n'a plus de libellé, c'est le bouton d'onglet qui
+  le porte.
+- **Carte de session** : la phrase de renvoi à « Vue liste » sort des libellés
+  `mapLabel`/`liveMapLabel` et devient le hint de la carte.
+- **Bug corrigé** sur le bouton × de `ParticipantCard` : il annonçait le nom et l'adresse, jamais
+  « supprimer ». Il annonce maintenant « Supprimer {{name}} », avec un hint de retrait.
+- **Reste** : passer la règle en `error`, ce qui relève du harness et donc de Cédric. Restes hors
+  périmètre au TODO.
+
+En marge, deux exigences Google Play 2027 sont ajoutées au TODO, adaptées à Mivro : R8/DEX en
+février, Zero-Tap Sign-In Restoration en avril.
 
 ## Index `memberUids` : midpoint réservé aux membres (2026-12-03, branche `fix/index-member-uids`)
 
@@ -1052,13 +1107,13 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 
 ---
 
-## Métriques actuelles (mesurées le 2026-12-07 pour les tests, le 2026-09-26 pour le reste)
+## Métriques actuelles (mesurées le 2026-12-10 pour les tests, le 2026-09-26 pour le reste)
 
 | Métrique                           | Valeur                                                                 |
 | ---------------------------------- | ---------------------------------------------------------------------- |
 | Fichiers code (`src/`, hors tests) | 124                                                                    |
 | Suites de tests                    | 98                                                                     |
-| Tests (cas) — `npm run check`      | 1929                                                                   |
+| Tests (cas) — `npm run check`      | 1944                                                                   |
 | Entités core                       | 9                                                                      |
 | Ports                              | 10 (+`IAnonymousAuthService`, 2026-11-30)                              |
 | Use cases                          | 9                                                                      |

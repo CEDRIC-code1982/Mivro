@@ -219,6 +219,7 @@ const JoinSessionScreen: React.FC = () => {
           color={theme.color.text.brand}
           accessibilityRole="progressbar"
           accessibilityLabel={t('join.loadingAccessibilityLabel')}
+          accessibilityHint={t('join.loadingAccessibilityHint')}
         />
         <Text variant="h3" weight="bold" style={styles.title}>
           {t('join.loadingTitle')}
@@ -239,6 +240,7 @@ const JoinSessionScreen: React.FC = () => {
           color={theme.color.text.brand}
           accessibilityRole="progressbar"
           accessibilityLabel={t('join.checkingAccessibilityLabel')}
+          accessibilityHint={t('join.checkingAccessibilityHint')}
         />
         <Text variant="h3" weight="bold" style={styles.title}>
           {t('join.checkingTitle')}
@@ -385,6 +387,7 @@ const JoinSessionScreen: React.FC = () => {
           ]}
           accessibilityRole="button"
           accessibilityLabel={t('join.openMap')}
+          accessibilityHint={t('join.openMapHint')}
           testID="join-btn-open-map"
         >
           <Text variant="body" weight="semibold" color="onBrand">

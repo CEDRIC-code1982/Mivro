@@ -23,9 +23,11 @@
     "loadingTitle": "Connecting to the session…",
     "loadingDescription": "Fetching the meeting point and participants.",
     "loadingAccessibilityLabel": "Connecting to the session",
+    "loadingAccessibilityHint": "Adds you to the session and recomputes the meeting point",
     "successTitle": "You joined the session",
     "successDescription": "The meeting point was recomputed with your location.",
     "openMap": "View map",
+    "openMapHint": "Opens the map of the session you just joined",
     "retry": "Try again",
     "retryHint": "Tries to join the session again with the same start point",
     "cancel": "Cancel",
@@ -33,6 +35,7 @@
     "checkingTitle": "Checking the session…",
     "checkingDescription": "Making sure the invitation is still valid.",
     "checkingAccessibilityLabel": "Checking the session",
+    "checkingAccessibilityHint": "Makes sure the invitation is still valid before offering to join",
     "recheckHint": "Checks again whether the session can be joined"
   },
   "startPointErrors": {
@@ -47,12 +50,12 @@
     "message": "This session has ended or expired. The other participants' addresses were removed from your device."
   },
   "sync": {
-    "error": "The session is no longer synced. {{reason}}"
+    "error": "The session is no longer synced. {{reason}}",
+    "retryHint": "Restarts the session's live sync"
   },
   "end": {
     "action": "End session",
     "actionHint": "Deletes the session for all participants, along with their start addresses",
-    "inProgress": "Ending the session",
     "confirmTitle": "End the session?",
     "confirmMessage": "The session will be deleted for all participants, along with their start addresses. This cannot be undone.",
     "confirm": "End",

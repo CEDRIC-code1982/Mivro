@@ -27,7 +27,7 @@
 | J-010 | Scripts `test:unit` / `test:integration` morts                         | RÉSOLU  |
 | J-011 | DOC-004 inapplicable : pas de Docusaurus ni TypeDoc                    | RÉSOLU  |
 | J-012 | Thème : 15 paires échouent WCAG AA                                     | RÉSOLU  |
-| J-013 | 46 `accessibilityHint` manquants                                       | OUVERT  |
+| J-013 | 46 `accessibilityHint` manquants                                       | PARTIEL |
 | J-014 | Couplage `components/` → `features/` préexistant                       | RÉSOLU  |
 | J-015 | TS-002 : 127 casts idiomatiques en tests                               | ARBITRÉ |
 | J-016 | Imports de hooks entre features                                        | ARBITRÉ |
@@ -93,6 +93,7 @@
 | J-076 | Lien `mivro://` à chaud jamais relayé à React Native sur iOS           | OUVERT  |
 | J-077 | Lien `mivro://` à froid perdu : délai de 150 ms de React Navigation    | RÉSOLU  |
 | J-078 | Build iOS cassé par FirebaseAuth : pods Firebase en bibliothèques      | RÉSOLU  |
+| J-079 | Hint posé sur un enfant de bouton, que le lecteur d'écran ne lit pas   | OUVERT  |
 
 ---
 
@@ -391,7 +392,7 @@ Les commentaires de ratio du thème ont été corrigés là où ils mentaient (`
 
 ## J-013 — 46 `accessibilityHint` manquants
 
-**Date** : 2026-08-21 · **Statut** : OUVERT — dette produit
+**Date** : 2026-08-21 · **Statut** : PARTIEL — dette payée le 2026-11-16, règle encore `off`
 
 **Observé.** `plugin:react-native-a11y/basic` active 11 règles. 10 passent d'emblée ;
 `has-accessibility-hint` remonte **46** éléments qui ont un `accessibilityLabel` sans `hint`.
@@ -400,6 +401,20 @@ Les commentaires de ratio du thème ont été corrigés là où ils mentaient (`
 désormais mécanisée). `has-accessibility-hint` reste `off` : un hint est de la **copie
 utilisateur**, à écrire et à traduire, pas à générer. La charge passe au reviewer, avec le critère
 « le libellé seul dit-il ce que l'action fait ? ».
+
+**Suite (2026-11-16, branche `fix/a11y-003-hints`).** Les 46 sites ont été inventoriés, puis
+tranchés un par un par Cédric. Seuls 11 boutons avaient un libellé qui ne disait pas ce que
+l'action fait : leur hint est utile. Les autres sont des boutons déjà clairs ou des éléments
+non activables (marqueurs, conteneurs, indicateurs de chargement), où la règle exige quand même un
+hint dès qu'il y a un `accessibilityLabel`. Pour ceux-là, on a écrit un hint qui apporte une
+information, ou retiré le libellé quand il doublait le texte affiché ou le bouton parent (icône
+d'onglet rendue décorative, thème du profil). `EmptyState` reçoit une prop optionnelle que ses
+parents ne renseignent pas : l'état vide n'a pas d'action et sa description dit déjà quoi faire.
+Résultat : 0 signalement avec la règle forcée en `error`.
+
+**Reste.** Passer `has-accessibility-hint` en `error` dans la config de lint : c'est le harness,
+donc une session déverrouillée, par Cédric. Tant que ce n'est pas fait, un nouveau libellé sans
+hint passe, et la charge reste au reviewer. L'entrée passe à `RÉSOLU` avec cette activation.
 
 ---
 
@@ -3601,3 +3616,29 @@ Corollaire relevé à la revue : trois docs (PROGRESS, TODO, ADR-006) citaient e
 `use_modular_headers!` comme directive en place après son retrait du `Podfile`. Un second capteur
 possible, aussi à arbitrer : `docclaims` vérifie qu'une directive CocoaPods citée comme en vigueur
 dans `docs/` (`use_modular_headers!`, `use_frameworks!`) figure bien dans `ios/Podfile`.
+
+## J-079 — Hint posé sur un enfant de bouton, que le lecteur d'écran ne lit pas
+
+**Date** : 2026-12-10 · **Statut** : OUVERT — défaut corrigé sur `fix/a11y-003-hints`, règle à
+arbitrer par Cédric
+
+**Observé.** Intégration de `develop` dans `fix/a11y-003-hints` : `react-native-a11y/has-accessibility-hint`,
+lancée en `error`, signalait l'`ActivityIndicator` de fin de session de `MapScreen` (il avait un
+`accessibilityLabel`, `share:end.inProgress`). Un hint lui a été ajouté (`share:end.inProgressHint`)
+pour satisfaire la règle. Le reviewer a relevé que cet indicateur est l'enfant d'un `Pressable`
+qui porte déjà `accessibilityRole="button"`, son libellé et son hint : le bouton est un seul
+élément accessible, ses enfants ne sont jamais lus, et c'est `accessibilityState.busy` qui annonce
+l'attente. Le libellé hérité de `develop` et le hint ajouté étaient de la copie que personne
+n'entend, et le hint répétait `end.actionHint`.
+
+**Cause.** La règle de lint ne regarde que l'élément qui porte le libellé, pas ses ancêtres : elle
+demande un hint là où aucun ne sera lu, et pousse à écrire de la copie inutile au lieu de retirer
+le libellé.
+
+**Correctif.** Libellé et hint retirés de l'indicateur (clés `share:end.inProgress` et
+`share:end.inProgressHint` supprimées en FR/EN), le bouton garde son état `busy`.
+
+**Règle proposée.** Capteur ESLint, à poser avec le passage de `has-accessibility-hint` en
+`error` : interdire `accessibilityLabel` et `accessibilityHint` sur un descendant d'un
+`Pressable` / `Touchable*` qui porte déjà `accessibilityRole` et `accessibilityLabel` (ou
+`accessible`), puisque ce descendant n'est jamais lu.
