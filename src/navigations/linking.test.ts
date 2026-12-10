@@ -20,7 +20,7 @@ import {
   linking,
 } from '@navigations/linking';
 
-// Past React Navigation's default 150 ms race, which lost cold-start links (J-066).
+// Past React Navigation's default 150 ms race, which lost cold-start links (J-077).
 const SLOW_NATIVE_ANSWER_MS = 500;
 const LAUNCH_URL = 'mivro://session/abc-123';
 
@@ -66,7 +66,7 @@ describe('linking configuration', () => {
 
 // Cold-start link: React Navigation's default gave up after 150 ms, so a native answer
 // arriving later (Debug build on an iOS device) opened the default tab instead of
-// JoinSession (J-066).
+// JoinSession (J-077).
 describe('getInitialURL', () => {
   beforeEach(() => {
     jest.useFakeTimers();

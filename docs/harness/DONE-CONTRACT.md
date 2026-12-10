@@ -11,43 +11,44 @@
 
 ## Tâche
 
-**Titre** : Correctif iOS SDK 27 (cycle de vie UIScene + cibles de déploiement des Pods)
+**Titre** : Intégration de `fix/ios-sdk-27` dans `develop` (merge de `origin/develop` dans la
+branche), avec le passage des pods iOS en frameworks statiques que la fusion rend nécessaire (J-078)
 
-**Demande d'origine** : « Voici le message d'erreur. […] Je pense que c'est dû à la montée du SDK en
-27 de iOS » (cibles de déploiement 12.0, 9.0, 11.0, 12.4 refusées), puis « l'app bloque sur le
-splashscreen, j'ai compil avec xcode » et le log « UIScene life cycle is required for apps built
-with this SDK » ; « Ok, on suit ta reco, applique-le ».
+**Demande d'origine** : « ok pour tes recos » — intégrer `fix/ios-sdk-27` en premier : merge de
+`develop` dans la branche, renuméroter ses entrées J-065 et J-066 du journal (numéros déjà pris
+dans `develop`), puis PR. Puis, le build iOS de l'arbre fusionné ayant échoué sur FirebaseAuth :
+« C'est pire, fait ce qu'il faut en autonomie ».
 
-**Branche** : `fix/ios-sdk-27`, issue de `develop` (ad43859).
+**Branche** : `fix/ios-sdk-27` (6b0cbaf), merge de `origin/develop` (fe0eb39) lancé par Cédric.
 
 **Hors périmètre explicite** :
 
-- Tests sur appareil de la scène reconnectée (non déclenchable à la demande) et de la pile temps
-  réel : reportés. Le report du 2026-11-23 (« On fera les tests plus tard mais ca compile sur iOS »)
-  couvrait aussi les liens `mivro://` à froid et à chaud, faits depuis : iPhone 13 le 2026-11-23,
-  iPad le 2026-11-26.
-- Android : partie native non touchée, le SDK iOS 27 ne la concerne pas. Le `getInitialURL` JS de
-  `linking.ts` (J-066) s'y applique aussi ; le lien à froid Android reste à tester sur appareil
-  (TODO F5).
-- La règle du capteur `native` proposée en J-065 : c'est Cédric qui l'applique (ADR-016).
+- Aucun changement de comportement de l'app : le code iOS et `linking.ts` sont ceux de la branche,
+  déjà validés sur appareil (iPhone 13 le 2026-11-23, iPad le 2026-11-26). Seuls changent les
+  numéros du journal cités dans leurs commentaires, et l'intégration des pods (`Podfile`).
+- Un seul commit : l'arbre fusionné ne compile pas sur iOS sans le correctif J-078, il n'y a pas
+  d'état intermédiaire propre à commiter à part.
+- Ce qui restait au contrat du correctif iOS reste ouvert, au TODO : scène reconnectée (non
+  déclenchable à la demande), lien à froid Android, pile temps réel, règles du capteur `native`
+  proposées en J-076 (c'est Cédric qui les applique, ADR-016).
+- La règle proposée en J-078 (build natif noté au contrat avant de fusionner une dépendance native)
+  est à arbitrer par Cédric, au TODO.
+- Les métriques de `PROGRESS.md` : seul le nombre de tests est remesuré (1929, les tests de
+  `linking.ts` de la branche s'ajoutent), le reste garde sa date.
 
 ---
 
 ## Conditions de fin
 
-| #   | Condition                                                                                                       | Comment on le vérifie                                                                     |
-| --- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| 1   | Le build iOS passe sous Xcode 27.2 sans erreur de cible de déploiement des Pods                                 | Build Xcode de Cédric après `pod install` (2026-11-23)                                    |
-| 2   | L'app dépasse l'écran de lancement sur iOS 27                                                                   | Cédric : « C'est bon, l'app démarre sur l'iPad »                                          |
-| 3   | Le module React Native démarré est `Mivro`, dans la fenêtre de la scène                                         | Relecture de `ios/Mivro/AppDelegate.swift` (`SceneDelegate.scene(_:willConnectTo:)`)      |
-| 4   | Un lien `mivro://` à froid reste lisible par `Linking.getInitialURL()`                                          | `connectionOptions.urlContexts` passé en `launchOptions[.url]` ; ✅ sur iPhone 13         |
-| 5   | Un lien `mivro://` à chaud est transmis à `RCTLinkingManager`                                                   | `scene(_:openURLContexts:)` ; ✅ sur iPhone 13                                            |
-| 6   | Le schéma Xcode reste en Debug                                                                                  | Capteur `native` vert dans `npm run check`                                                |
-| 7   | Le défaut des liens à chaud est consigné avec la règle qui l'aurait attrapé                                     | Entrée J-065 dans `docs/harness/JOURNAL-ECHECS.md`                                        |
-| 8   | `AppDelegate` garde `window`, affectée par le `SceneDelegate` (React Native la lit)                             | Relecture de `AppDelegate.swift` ; fermeture de LogBox en Debug ✅ (Cédric, 2026-11-26)   |
-| 9   | Scène reconnectée, hôte déjà lancé : l'écran existant est repris, le lien est relayé à chaud, rien n'est rejoué | `hostAlreadyRunning` dans `SceneDelegate.scene(_:willConnectTo:)` ; test appareil reporté |
-| 10  | Un lien à froid qui arrive après 150 ms n'est plus perdu par React Navigation (J-066)                           | `getInitialURL` de `linking.ts` et ses tests ; à froid ✅ sur iPhone 13 (2026-11-23)      |
-| 11  | Pendant la lecture du lien initial, l'app affiche l'écran de chargement, pas un écran blanc                     | `fallback={<LoadingScreen />}` dans `src/App.tsx` ; ✅ sur appareil (Cédric, 2026-11-26)  |
+| #   | Condition                                                                                                                                                                          | Comment on le vérifie                                                                                                                                                                                                 |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Plus aucun marqueur de conflit dans l'arbre                                                                                                                                        | `git diff --check` et `grep` des marqueurs sur les quatre fichiers en conflit                                                                                                                                         |
+| 2   | `Podfile.lock` = celui réécrit par le `pod install` de Cédric sur le `Podfile` final : aucune version de pod ne change par rapport à `develop`                                     | `git diff origin/develop -- ios/Podfile.lock` : `PODFILE CHECKSUM` = `shasum ios/Podfile`, `COCOAPODS: 1.17.0`, empreintes de podspecs, `React-FabricComponents` ajouté à `RNGestureHandler`, aucune ligne de version |
+| 3   | Le journal n'a qu'une entrée par numéro : celles de la branche deviennent J-076 et J-077, en fin de fichier, suivies de J-078                                                      | `grep '^## J-0'` sans doublon ; index de J-001 à J-078 dans l'ordre                                                                                                                                                   |
+| 4   | Les renvois aux entrées iOS suivent la renumérotation, ceux de `develop` à J-065 et J-066 restent intacts                                                                          | `grep 'J-06[56]\|J-07[67]'` dans `src/App.tsx`, `linking.ts`, `linking.test.ts`, PROGRESS, TODO                                                                                                                       |
+| 5   | `PROGRESS.md` garde les sections des deux côtés, celle du correctif iOS à sa place chronologique                                                                                   | Relecture : section du 2026-11-23 entre celles du 2026-11-26 et du 2026-11-19                                                                                                                                         |
+| 6   | Le build iOS de l'arbre fusionné passe après un `pod install` simple                                                                                                               | Cédric, le 2026-12-07 : `pod install` puis Clean Build Folder et build Xcode, « ca compile »                                                                                                                          |
+| 7   | `ios/Podfile` intègre les pods en frameworks statiques sans variable d'environnement, la tolérance aux en-têtes non modulaires limitée aux cibles `RNFB*`, commentaires en anglais | Relecture de `ios/Podfile` ; J-078 décrit cause, correctif et règle proposée ; RUNBOOK (« Anonymous Auth », étape 2) et TODO disent de relancer `pod install`                                                         |
 
 ---
 
@@ -55,23 +56,22 @@ with this SDK » ; « Ok, on suit ta reco, applique-le ».
 
 - [x] `npm run check` vert.
 - [x] Les trois états rendus (loading, error, empty) pour chaque écran touché. — Sans objet : aucun
-      écran touché.
-- [x] Toute donnée externe validée par un schéma Zod. — Sans objet : l'URL du lien est validée en
-      aval, par `linking.ts` et `JoinSessionScreen`, inchangés.
+      écran touché par l'intégration.
+- [x] Toute donnée externe validée par un schéma Zod. — Sans objet : aucun code de données touché.
 - [x] Toute string affichée passe par `useTranslation()`. — Sans objet : aucune string ajoutée.
-- [x] Docs de contexte mises à jour : `PROGRESS.md`, `TODO.md` (`ARCHITECTURE.md` ne décrit pas la
-      couche native : sans objet).
-- [x] ADR si décision d'architecture. — Non : la migration UIScene est imposée par le SDK, sans
-      alternative à arbitrer.
+- [x] Docs de contexte mises à jour : `PROGRESS.md`, `TODO.md`, `RUNBOOK.md`, `JOURNAL-ECHECS.md`
+      (`ARCHITECTURE.md` ne décrit pas la couche native : sans objet).
+- [x] ADR si décision d'architecture. — Non : l'intégration des pods en frameworks statiques suit
+      la documentation de React Native Firebase, sans alternative retenue ; consignée en J-078.
+      ADR-006 reçoit une note d'amendement (sa section Compromis citait `use_modular_headers!`).
 - [ ] Verdict `APPROVED` du subagent `reviewer`.
 
 ---
 
 ## Ce qui reste à Cédric
 
-- [x] Tester sur appareil iOS un lien `mivro://session/<id>` à froid (app tuée) et à chaud (app en
-      arrière-plan) : l'écran `JoinSession` doit s'ouvrir dans les deux cas. — iPhone 13 le
-      2026-11-23 (à froid après le correctif J-066), iPad par Cédric le 2026-11-26.
-- [ ] Appliquer au capteur `native` les deux règles proposées en J-065.
-- [x] Pousser la branche (`git push -u origin fix/ios-sdk-27`) ; pas de PR tant que le verrou de
-      facturation GitHub tient. — Poussée (cd9a907, 6939e21).
+- [x] `cd ios && pod install && cd ..`, puis build iOS (condition 6) — fait le 2026-12-07.
+- [ ] Lancer l'app sur un appareil iOS et vérifier l'authentification anonyme et le partage.
+- [ ] Pousser la branche, ouvrir la PR vers `develop` avec le label `harness-change` (le diff
+      touche `docs/harness/`), fusionner en `--merge`.
+- [ ] Appliquer au capteur `native` les deux règles proposées en J-076 ; arbitrer la règle de J-078.

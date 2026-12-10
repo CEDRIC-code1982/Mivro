@@ -31,7 +31,7 @@ export const LINKING_PREFIXES = [`${APP_SCHEME}://`];
  * React Navigation's default `getInitialURL` gives up after 150 ms and then
  * opens the default screen: on a cold start in Debug on an iOS device, the
  * native `Linking` module answers later than that, so the launch link was lost
- * (JOURNAL J-066). Past this delay the app starts without a link rather than
+ * (JOURNAL J-077). Past this delay the app starts without a link rather than
  * staying on a blank screen if the native call never answers.
  */
 export const INITIAL_URL_TIMEOUT_MS = 3000;
@@ -40,7 +40,7 @@ export const INITIAL_URL_TIMEOUT_MS = 3000;
  * Reads the URL that launched the app, waiting at most `INITIAL_URL_TIMEOUT_MS`.
  *
  * Replaces React Navigation's default, whose 150 ms race loses cold-start
- * links (J-066). A failing native call resolves to `null`: the app then opens
+ * links (J-077). A failing native call resolves to `null`: the app then opens
  * its default screen instead of crashing.
  *
  * @returns The launch URL, or `null` when there is none, it fails or it is too late
@@ -63,7 +63,7 @@ export const getInitialURL = (): Promise<string | null> =>
  */
 export const linking: LinkingOptions<RootStackParamList> = {
   prefixes: LINKING_PREFIXES,
-  // [FIXED] J-066 — cold-start link lost to React Navigation's 150 ms timeout
+  // [FIXED] J-077 — cold-start link lost to React Navigation's 150 ms timeout
   getInitialURL,
   config: {
     screens: {

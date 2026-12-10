@@ -22,7 +22,8 @@ Utiliser **React Native CLI** en projet **bare** (pas Expo managed).
 ## Raisons
 
 - **Contrôle natif total** : accès direct au `Podfile` (ex.
-  `use_modular_headers!` requis par les pods Swift Firebase), au Gradle, aux
+  `use_frameworks! :linkage => :static` requis par les pods Swift Firebase,
+  JOURNAL J-078 ; `use_modular_headers!` jusqu'au 2026-12-06), au Gradle, aux
   `Info.plist` / `AndroidManifest` (permissions caméra, biométrie, deep links).
 - **Modules natifs sans friction** : plusieurs dépendances exigent une
   configuration native fine et/ou ne fonctionnent pas dans Expo Go.

@@ -6,7 +6,7 @@ Mivro (ex-MidPoint, cf. ADR-011) — React Native 0.85 + TypeScript strict, New 
 Phase 1 : MVP iOS + Android. Archi **feature-first + `services/`** (ports/adapters).
 
 **Jamais de dev sur `main`** : branche issue de `develop`, merge par PR (checks CI requis). Repo
-`CEDRIC-code1982/Mivro`. ADR-001→016 dans `docs-site/docs/adr/`.
+`CEDRIC-code1982/Mivro`. ADR-001→019 dans `docs-site/docs/adr/`.
 
 **À lire en début de session** : `docs/context/ARCHITECTURE.md` (le code réel) · `PROGRESS.md` ·
 `TODO.md` · `RUNBOOK.md` (actions Cédric) · `POLICIES.md` (storage, state, RGPD, ADR, roadmap).

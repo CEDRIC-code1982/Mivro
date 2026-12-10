@@ -8,16 +8,15 @@ require Pod::Executable.execute_command('node', ['-p',
 platform :ios, min_ios_version_supported
 prepare_react_native_project!
 
-# [ADDED] F4 — Firebase (RNFirebase): the Swift Firebase pods require modular
-# headers, otherwise `pod install` fails ("Swift pod ... depends upon ...
-# which do not define modules"). Required by @react-native-firebase/app+database.
-use_modular_headers!
-
-linkage = ENV['USE_FRAMEWORKS']
-if linkage != nil
-  Pod::UI.puts "Configuring Pod with #{linkage}ally linked Frameworks".green
-  use_frameworks! :linkage => linkage.to_sym
-end
+# [CHANGED] Firebase (RNFirebase): pods are built as static frameworks, the
+# integration React Native Firebase documents. F4 used static libraries with
+# `use_modular_headers!` (enough for app+database), but FirebaseAuth (Anonymous
+# Auth) is a Swift pod: `Firebase/CoreOnly/Firebase.h` then imports
+# `<FirebaseAuth/FirebaseAuth-Swift.h>`, a generated header that only a
+# framework exposes ("file not found" in RNFBDatabase and Mivro, JOURNAL J-078).
+# Frameworks define their modules, so `use_modular_headers!` is no longer needed.
+$RNFirebaseAsStaticFramework = true
+use_frameworks! :linkage => :static
 
 target 'Mivro' do
   config = use_native_modules!
@@ -47,6 +46,19 @@ target 'Mivro' do
         if current.nil? || Gem::Version.new(current) < Gem::Version.new(min_ios_version_supported)
           build_config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = min_ios_version_supported
         end
+      end
+    end
+
+    # [ADDED] RNFBApp is a framework module whose headers import React headers
+    # (`<React/RCTBridgeModule.h>`), which React Native exposes through
+    # `Pods/Headers/Public/React-Core`, outside any module. Clang turns that
+    # into an error when RNFBApp, RNFBAuth and RNFBDatabase precompile the
+    # RNFBApp module ("include of non-modular header inside framework module",
+    # JOURNAL J-078). Lower it to a warning for the RNFB pods only.
+    installer.pods_project.targets.each do |target|
+      next unless target.name.start_with?('RNFB')
+      target.build_configurations.each do |build_config|
+        build_config.build_settings['CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES'] = 'YES'
       end
     end
   end

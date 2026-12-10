@@ -51,7 +51,7 @@ const AppThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children })
  *
  * @returns Loading view
  */
-// [ADDED] J-066 — shared by the bootstrap screen and the NavigationContainer fallback
+// [ADDED] J-077 — shared by the bootstrap screen and the NavigationContainer fallback
 const LoadingScreen: React.FC = () => {
   const theme = useTheme();
   return (
@@ -134,7 +134,7 @@ const AppContent: React.FC = () => {
                   (portal) rather than inside a ScrollView's flow (F1 ghost field). */}
               <BottomSheetModalProvider>
                 {/* [ADDED] F5 — linking: opens mivro://session/{id} on the JoinSession screen.
-                    [FIXED] J-066 — the container renders its fallback while it waits for the
+                    [FIXED] J-077 — the container renders its fallback while it waits for the
                     launch link (up to INITIAL_URL_TIMEOUT_MS), not a blank screen. */}
                 <NavigationContainer linking={linking} fallback={<LoadingScreen />}>
                   <RootNavigator />
