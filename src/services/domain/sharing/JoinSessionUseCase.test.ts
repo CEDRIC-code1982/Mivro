@@ -9,6 +9,10 @@
  *              returning `null` → best-effort `removeMember` for a new member,
  *              then `not_found` without `updateMidpoint`).
  *
+ *              [ADDED] ADR-019: an already-present member gets its `memberUids` index entry
+ *              written again (`indexMember`) before the re-read; a new member does not (the join
+ *              writes it), and a refused midpoint still removes nothing.
+ *
  *              [ADDED] ADR-017: a failed `updateMidpoint` triggers a third read; `null` → the same
  *              cleanup and `not_found` (whatever the error code), a session that still exists or a
  *              failing third read → the ORIGINAL `updateMidpoint` error is rethrown.
@@ -547,6 +551,58 @@ describe('JoinSessionUseCase', () => {
       expect(service.joinSharedSession).not.toHaveBeenCalled();
       expect(service.updateMidpoint).toHaveBeenCalledTimes(1);
       expect(result.members).toHaveLength(2);
+    });
+
+    // [ADDED] ADR-019 — a member who joined before the `memberUids` index existed has no entry:
+    // the re-join writes it, so that the rules accept the midpoint update.
+    it('writes the index entry of an already-present member before the re-read and the midpoint', async () => {
+      service.fetchSharedSession.mockResolvedValue(
+        makeShared({ members: [makeMember('a', 48.0, 2.0), makeMember('b', 50.0, 4.0)] }),
+      );
+
+      await useCase.execute({
+        sessionId: SESSION_ID,
+        member: makeMember('b', 50.0, 4.0),
+        now: NOW,
+      });
+
+      expect(service.indexMember).toHaveBeenCalledTimes(1);
+      expect(service.indexMember).toHaveBeenCalledWith(SESSION_ID, 'b');
+      const [indexOrder] = service.indexMember.mock.invocationCallOrder;
+      const [, rereadOrder] = service.fetchSharedSession.mock.invocationCallOrder;
+      const [updateOrder] = service.updateMidpoint.mock.invocationCallOrder;
+      expect(indexOrder).toBeLessThan(rereadOrder ?? 0);
+      expect(rereadOrder).toBeLessThan(updateOrder ?? 0);
+    });
+
+    it('does not write the index entry alone for a new member (the join writes it)', async () => {
+      const newMember = makeMember('b', 50.0, 4.0);
+      service.fetchSharedSession
+        .mockResolvedValueOnce(makeShared())
+        .mockResolvedValueOnce(makeShared({ members: [makeMember('a', 48.0, 2.0), newMember] }));
+
+      await useCase.execute({ sessionId: SESSION_ID, member: newMember, now: NOW });
+
+      expect(service.joinSharedSession).toHaveBeenCalledTimes(1);
+      expect(service.indexMember).not.toHaveBeenCalled();
+    });
+
+    it('rethrows the midpoint error and removes nothing when the index entry did not help', async () => {
+      // indexMember never rejects (port contract): a refused entry shows up as a refused midpoint
+      // update. The member existed before this join, so the rollback must not remove it.
+      const present = makeShared({
+        members: [makeMember('a', 48.0, 2.0), makeMember('b', 50.0, 4.0)],
+      });
+      service.fetchSharedSession.mockResolvedValue(present);
+      const refused = new SessionShareError('Permission denied', 'permission_denied');
+      service.updateMidpoint.mockRejectedValue(refused);
+
+      await expect(
+        useCase.execute({ sessionId: SESSION_ID, member: makeMember('b', 50.0, 4.0), now: NOW }),
+      ).rejects.toBe(refused);
+
+      expect(service.indexMember).toHaveBeenCalledTimes(1);
+      expect(service.removeMember).not.toHaveBeenCalled();
     });
 
     it('allows joining a full session when the member is already present (idempotent)', async () => {

@@ -26,6 +26,8 @@
  *                rules accept it from the owner or an indexed member only, ADR-019)
  *              - removeMember: removes members/{memberId} and [ADDED] the caller's
  *                `memberUids/{uid}` entry (GDPR, best-effort, never rejects)
+ *              - [ADDED] indexMember: writes the caller's `memberUids/{uid}` entry alone, for a
+ *                member who joined before the index existed (best-effort, never rejects)
  *              - delete: removes the whole sessions/{sessionId} node (GDPR);
  *                [MODIFIED] rejects with `network` when offline (`.info/connected`)
  *                or when the server does not answer within DELETE_SESSION_TIMEOUT_MS
@@ -350,7 +352,7 @@ export class FirebaseSessionShareService implements ISessionShareService {
    *
    * @param sessionId - Session identifier
    * @param memberId - Member identifier
-   * @returns A promise that always resolves
+   * @returns A promise that never rejects (pending while offline, see the port)
    */
   async removeMember(sessionId: string, memberId: string): Promise<void> {
     try {
@@ -380,6 +382,44 @@ export class FirebaseSessionShareService implements ISessionShareService {
       } catch {
         // Reporting must not make removeMember reject: the port promises that
         // removeMember never rejects, so a crash reporter failure is swallowed.
+      }
+    }
+  }
+
+  /**
+   * [ADDED] Writes the caller's `memberUids/{uid}` index entry alone (ADR-019), for a member who
+   * joined before the index existed (see the port's TSDoc).
+   *
+   * Best-effort, **never rejects** (port contract): on failure the error is mapped, logged and
+   * reported to the crash reporter, then swallowed. The `memberUids/$uid` rule accepts the entry
+   * only if `members/{memberId}` carries the caller's uid: on a session deleted meanwhile the
+   * member node is gone, so the write is refused and no orphan entry is left.
+   *
+   * @param sessionId - Session identifier
+   * @param memberId - Identifier of the caller's existing member node
+   * @returns A promise that never rejects (pending while offline, see the port)
+   */
+  async indexMember(sessionId: string, memberId: string): Promise<void> {
+    try {
+      const uid = await this.authService.ensureSignedIn();
+      await update(ref(this.db(), this.sessionPath(sessionId)), {
+        [`${MEMBER_UIDS_NODE}/${uid}`]: memberId,
+      });
+      console.log(
+        `[INFO][FirebaseSessionShareService][indexMember][?][${this.timestamp()}] ` +
+          'Member index entry written',
+      );
+    } catch (error: unknown) {
+      const mapped = this.mapError(error, 'indexMember');
+      // The join goes on whatever happens here: log + report without throwing.
+      console.warn(
+        `[WARN][FirebaseSessionShareService][indexMember][?][${this.timestamp()}] ` +
+          `Failed to write member index entry (best-effort) | code: ${mapped.code}`,
+      );
+      try {
+        this.report(mapped);
+      } catch {
+        // Reporting must not make indexMember reject: the port promises that it never rejects.
       }
     }
   }
