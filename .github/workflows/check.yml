@@ -18,10 +18,18 @@
 name: check
 
 on:
+  # Work branches are judged by their pull_request run; a push run on top of
+  # it was a duplicate battery on the same commit. develop and main keep a run
+  # on every merge result. A branch without a PR is covered by the pre-push
+  # hook, which runs the same "push" stage (JOURNAL J-075).
   push:
-    branches: ['**']
+    branches: [develop, main]
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    # No labeled/unlabeled: no job here reads labels. The harness-change label
+    # only concerns harness-guard.yml, which listens to its own label events;
+    # re-running battery on it cost ~10 min and cancelled the run in progress
+    # (JOURNAL J-075).
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read

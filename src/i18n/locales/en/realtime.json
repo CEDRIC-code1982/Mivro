@@ -39,11 +39,13 @@
     "not_configured": "Real-time is not available yet. Please try again later.",
     "network": "Connection lost. Check your internet connection.",
     "permission_denied": "Access to the real-time service was denied.",
+    "auth_unavailable": "Could not connect to the real-time service. Check your connection and try again.",
     "invalid_data": "Invalid location data received.",
     "permission_blocked": "Location is blocked. Enable it in settings.",
     "unavailable": "Location service unavailable.",
     "timeout": "Could not get your location in time.",
     "inaccurate": "GPS position too inaccurate.",
-    "unknown": "An unexpected error occurred."
+    "unknown": "An unexpected error occurred.",
+    "closed": "This session has ended."
   }
 }

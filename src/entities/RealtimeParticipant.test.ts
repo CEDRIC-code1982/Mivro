@@ -1,12 +1,11 @@
 /**
  * @file RealtimeParticipant.test.ts
- * @description Tests unitaires de l'entité RealtimeParticipant (Zod strict).
- *              Unit tests for the RealtimeParticipant entity (strict Zod).
+ * @description Unit tests for the RealtimeParticipant entity (strict Zod).
  *
  * @module entities/RealtimeParticipant.test
  */
 
-// [ADDED] F4 — Tests unitaires RealtimeParticipant
+// [ADDED] F4 — RealtimeParticipant unit tests
 import {
   RealtimeLocationUpdateSchema,
   RealtimeParticipantSchema,
@@ -24,7 +23,7 @@ const validParticipant: RealtimeParticipant = {
 };
 
 describe('RealtimeParticipantSchema', () => {
-  // ─── Cas nominal ──────────────────────────────────────────
+  // ─── Nominal case ─────────────────────────────────────────
   describe('valid payloads', () => {
     it('accepts a valid participant', () => {
       const result = RealtimeParticipantSchema.safeParse(validParticipant);
@@ -57,7 +56,7 @@ describe('RealtimeParticipantSchema', () => {
     });
   });
 
-  // ─── Bornes latitude / longitude ──────────────────────────
+  // ─── Latitude / longitude bounds ──────────────────────────
   describe('latitude / longitude bounds', () => {
     it.each([-90, 0, 90])('accepts latitude %p', (latitude) => {
       expect(RealtimeParticipantSchema.safeParse({ ...validParticipant, latitude }).success).toBe(
@@ -129,7 +128,7 @@ describe('RealtimeParticipantSchema', () => {
     });
   });
 
-  // ─── Champs manquants / mauvais types ─────────────────────
+  // ─── Missing / wrong-typed fields ─────────────────────────
   describe('missing or wrong-typed fields', () => {
     it('rejects empty participantId', () => {
       expect(
@@ -168,6 +167,28 @@ describe('RealtimeParticipantSchema', () => {
       expect(RealtimeParticipantSchema.safeParse(null).success).toBe(false);
     });
   });
+
+  // ─── uid (Anonymous Auth) ─────────────────────────────────
+  // [ADDED] Anonymous Auth — uid is optional on read, never empty
+  describe('uid', () => {
+    it('accepts a participant with a uid and keeps it', () => {
+      const result = RealtimeParticipantSchema.safeParse({ ...validParticipant, uid: 'p-uid' });
+      expect(result.success).toBe(true);
+      expect(result.data?.uid).toBe('p-uid');
+    });
+
+    it('accepts a participant without uid', () => {
+      expect(RealtimeParticipantSchema.safeParse(validParticipant).data?.uid).toBeUndefined();
+    });
+
+    it.each<[string, unknown]>([
+      ['an empty string', ''],
+      ['a number', 42],
+      ['null', null],
+    ])('rejects a uid that is %s', (_label, uid) => {
+      expect(RealtimeParticipantSchema.safeParse({ ...validParticipant, uid }).success).toBe(false);
+    });
+  });
 });
 
 describe('RealtimeLocationUpdateSchema', () => {
@@ -192,6 +213,14 @@ describe('RealtimeLocationUpdateSchema', () => {
       expect('updatedAt' in result.data).toBe(false);
       expect('isOnline' in result.data).toBe(false);
     }
+  });
+
+  // [ADDED] Anonymous Auth — the uid is stamped by the adapter, never taken from the caller
+  it('strips a uid passed by the caller', () => {
+    const result = RealtimeLocationUpdateSchema.safeParse({ ...validUpdate, uid: 'caller-uid' });
+
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual(validUpdate);
   });
 
   it('rejects out-of-range latitude', () => {

@@ -53,10 +53,11 @@
     }
   },
   "errors": {
+    "title": "Recherche impossible",
     "rate_limited": "Trop de requêtes. Attends un peu et réessaie.",
     "network": "Pas de connexion. Vérifie ton réseau.",
     "server_error": "Service POI indisponible. Réessaie plus tard.",
-    "query_timeout": "La recherche a pris trop de temps. Réduis la zone ou les catégories.",
+    "query_timeout": "La recherche a pris trop de temps. Sélectionne moins de catégories ou réessaie plus tard.",
     "parse_error": "Réponse invalide du serveur.",
     "unknown": "Erreur inattendue."
   },
@@ -64,6 +65,7 @@
     "participantMarkerHint": "Indique le point de départ de ce participant",
     "midpointMarker": "Point de rencontre",
     "midpointMarkerHint": "Marque le centre de la zone où sont cherchés les lieux",
-    "poiMarkerHint": "Ouvre la fiche détaillée de ce lieu"
+    "poiMarkerHint": "Ouvre la fiche détaillée de ce lieu",
+    "statusHint": "Indique l'état de la recherche de lieux autour du point de rencontre"
   }
 }

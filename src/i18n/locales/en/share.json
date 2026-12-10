@@ -11,6 +11,15 @@
     "shared": "Invite link ready to share"
   },
   "join": {
+    "startPointTitle": "Where are you starting from?",
+    "startPointDescription": "Set your start point: the meeting point will be recomputed with it.",
+    "locatingTitle": "Locating you…",
+    "selectedTitle": "Your start point",
+    "gpsAddressUnresolved": "Address not found offline: your GPS position will be used as is.",
+    "confirm": "Join",
+    "confirmHint": "Joins the session with this start point",
+    "change": "Change",
+    "changeHint": "Pick another start point",
     "loadingTitle": "Connecting to the session…",
     "loadingDescription": "Fetching the meeting point and participants.",
     "loadingAccessibilityLabel": "Connecting to the session",
@@ -20,9 +29,43 @@
     "openMap": "View map",
     "openMapHint": "Opens the map of the session you just joined",
     "retry": "Try again",
-    "retryHint": "Tries again to join the shared session",
+    "retryHint": "Tries to join the session again with the same start point",
     "cancel": "Cancel",
-    "cancelHint": "Drops the invitation and takes you back to session creation"
+    "cancelHint": "Gives up joining the session and goes back to the create screen",
+    "checkingTitle": "Checking the session…",
+    "checkingDescription": "Making sure the invitation is still valid.",
+    "checkingAccessibilityLabel": "Checking the session",
+    "checkingAccessibilityHint": "Makes sure the invitation is still valid before offering to join",
+    "recheckHint": "Checks again whether the session can be joined"
+  },
+  "startPointErrors": {
+    "gps_permission_denied": "Location permission denied. Turn it on in the settings.",
+    "gps_unavailable": "Location service unavailable.",
+    "gps_timeout": "Getting your location took too long. Try again.",
+    "gps_inaccurate": "Location too imprecise. Try outdoors.",
+    "gps_unknown": "Could not get your location. Try again."
+  },
+  "ended": {
+    "title": "Session ended",
+    "message": "This session has ended or expired. The other participants' addresses were removed from your device."
+  },
+  "sync": {
+    "error": "The session is no longer synced. {{reason}}",
+    "retryHint": "Restarts the session's live sync"
+  },
+  "end": {
+    "action": "End session",
+    "actionHint": "Deletes the session for all participants, along with their start addresses",
+    "confirmTitle": "End the session?",
+    "confirmMessage": "The session will be deleted for all participants, along with their start addresses. This cannot be undone.",
+    "confirm": "End",
+    "errors": {
+      "not_configured": "Sharing is not available: the session could not be ended.",
+      "network": "Connection lost: the session could not be ended. Check your connection and try again.",
+      "permission_denied": "Access denied: the session could not be ended.",
+      "auth_unavailable": "Could not connect to the sharing service: the session could not be ended. Check your connection and try again.",
+      "unknown": "The session could not be ended. Please try again."
+    }
   },
   "errors": {
     "title": "Could not join the session",
@@ -33,8 +76,8 @@
     "full": "This session is full (5 participants maximum).",
     "network": "Connection lost. Check your internet connection.",
     "permission_denied": "Access to the sharing service was denied.",
+    "auth_unavailable": "Could not connect to the sharing service. Check your connection and try again.",
     "invalid_data": "Invalid session data received.",
-    "no_location": "Your start location is required to join.",
     "no_user": "You must be signed in to join a session.",
     "unknown": "An unexpected error occurred."
   }

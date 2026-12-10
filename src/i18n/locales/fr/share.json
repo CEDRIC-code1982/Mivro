@@ -11,6 +11,15 @@
     "shared": "Lien d'invitation prêt à partager"
   },
   "join": {
+    "startPointTitle": "D'où pars-tu ?",
+    "startPointDescription": "Indique ton point de départ : le point de rencontre sera recalculé avec.",
+    "locatingTitle": "Localisation en cours…",
+    "selectedTitle": "Ton point de départ",
+    "gpsAddressUnresolved": "Adresse introuvable hors ligne : ta position GPS sera utilisée telle quelle.",
+    "confirm": "Rejoindre",
+    "confirmHint": "Rejoint la session avec ce point de départ",
+    "change": "Changer",
+    "changeHint": "Choisis un autre point de départ",
     "loadingTitle": "Connexion à la session…",
     "loadingDescription": "On récupère le point de rencontre et les participants.",
     "loadingAccessibilityLabel": "Connexion à la session en cours",
@@ -20,9 +29,43 @@
     "openMap": "Voir la carte",
     "openMapHint": "Ouvre la carte de la session que tu viens de rejoindre",
     "retry": "Réessayer",
-    "retryHint": "Tente à nouveau de rejoindre la session partagée",
+    "retryHint": "Relance la connexion à la session avec le même point de départ",
     "cancel": "Annuler",
-    "cancelHint": "Abandonne l'invitation et ramène à la création de session"
+    "cancelHint": "Renonce à rejoindre la session et revient à l'écran de création",
+    "checkingTitle": "Vérification de la session…",
+    "checkingDescription": "On vérifie que l'invitation est toujours valide.",
+    "checkingAccessibilityLabel": "Vérification de la session en cours",
+    "checkingAccessibilityHint": "Vérifie que l'invitation est toujours valide avant de te proposer de rejoindre",
+    "recheckHint": "Vérifie à nouveau si la session peut être rejointe"
+  },
+  "startPointErrors": {
+    "gps_permission_denied": "Permission de localisation refusée. Active-la dans les réglages.",
+    "gps_unavailable": "Service de localisation indisponible.",
+    "gps_timeout": "La localisation a pris trop de temps. Réessaie.",
+    "gps_inaccurate": "Position trop imprécise. Essaie en extérieur.",
+    "gps_unknown": "Impossible d'obtenir ta position. Réessaie."
+  },
+  "ended": {
+    "title": "Session terminée",
+    "message": "Cette session est terminée ou a expiré. Les adresses des autres participants ont été effacées de ton appareil."
+  },
+  "sync": {
+    "error": "La session n'est plus synchronisée. {{reason}}",
+    "retryHint": "Relance la synchronisation en direct de la session"
+  },
+  "end": {
+    "action": "Terminer la session",
+    "actionHint": "Supprime la session pour tous les participants, avec leurs adresses de départ",
+    "confirmTitle": "Terminer la session ?",
+    "confirmMessage": "La session sera supprimée pour tous les participants, avec leurs adresses de départ. Cette action est définitive.",
+    "confirm": "Terminer",
+    "errors": {
+      "not_configured": "Le partage n'est pas disponible : la session n'a pas pu être terminée.",
+      "network": "Connexion perdue : la session n'a pas pu être terminée. Vérifie ta connexion et réessaie.",
+      "permission_denied": "Accès refusé : la session n'a pas pu être terminée.",
+      "auth_unavailable": "Connexion au service de partage impossible : la session n'a pas pu être terminée. Vérifie ta connexion et réessaie.",
+      "unknown": "La session n'a pas pu être terminée. Réessaie."
+    }
   },
   "errors": {
     "title": "Impossible de rejoindre la session",
@@ -33,8 +76,8 @@
     "full": "Cette session est complète (5 participants maximum).",
     "network": "Connexion perdue. Vérifie ta connexion internet.",
     "permission_denied": "Accès refusé au service de partage.",
+    "auth_unavailable": "Connexion au service de partage impossible. Vérifie ta connexion et réessaie.",
     "invalid_data": "Données de session invalides reçues.",
-    "no_location": "Ta position de départ est requise pour rejoindre.",
     "no_user": "Tu dois être connecté pour rejoindre une session.",
     "unknown": "Une erreur inattendue est survenue."
   }

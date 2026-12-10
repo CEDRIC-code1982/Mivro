@@ -53,10 +53,11 @@
     }
   },
   "errors": {
+    "title": "Search failed",
     "rate_limited": "Too many requests. Wait a moment and try again.",
     "network": "No connection. Check your network.",
     "server_error": "POI service unavailable. Try again later.",
-    "query_timeout": "Search took too long. Reduce the area or categories.",
+    "query_timeout": "Search took too long. Select fewer categories or try again later.",
     "parse_error": "Invalid server response.",
     "unknown": "Unexpected error."
   },
@@ -64,6 +65,7 @@
     "participantMarkerHint": "Shows this participant's starting point",
     "midpointMarker": "Meeting point",
     "midpointMarkerHint": "Marks the center of the area where places are searched",
-    "poiMarkerHint": "Opens this place's details"
+    "poiMarkerHint": "Opens this place's details",
+    "statusHint": "Shows the status of the place search around the meeting point"
   }
 }

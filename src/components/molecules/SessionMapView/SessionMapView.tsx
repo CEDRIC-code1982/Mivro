@@ -181,7 +181,7 @@ const SessionMapView: React.FC<SessionMapViewProps> = ({
         </Marker>
 
         {/* [ADDED] F4 — Live participant markers (real-time).
-            Distinct from the start points: colored online/offline halo. */}
+            Distinct from start points: online/offline colored halo. */}
         {liveParticipants.map((live) => (
           <Marker
             key={`live-${live.participantId}`}
@@ -189,10 +189,10 @@ const SessionMapView: React.FC<SessionMapViewProps> = ({
             anchor={{ x: 0.5, y: 0.5 }}
             // [FIXED][I18N-001] No accessibilityLabel on the live marker: the
             // map is announced as a single image (accessibilityLabel set on the
-            // parent container, which is `accessible`) and the markers are not
-            // individually explorable. The a11y textual alternative is
+            // parent container, which is `accessible`) and markers are not
+            // individually explorable. The a11y text alternative is
             // LiveParticipantsList (A11Y-006). This avoids exposing a raw UUID
-            // and a non-i18n string (consistent with the component doc).
+            // and a non-i18n string (consistent with the component docs).
             testID={testID ? `${testID}-live-marker-${live.participantId}` : undefined}
           >
             <View
@@ -240,28 +240,34 @@ const createStyles = (theme: Theme) =>
       height: theme.size.marker.lg,
       backgroundColor: theme.color.interactive.brand.default,
     },
-    // [ADDED] F4 — Live marker (halo) distinct from the start points
+    // [ADDED] F4 — Live marker (halo), distinct from start points.
+    // [FIXED] Live markers unreadable on the map (J-021, J-067): they used
+    // theme-relative tokens (`feedback.successBg`, `text.success`,
+    // `surface.tertiary`, `border.strong`, `text.tertiary`), while map tiles
+    // stay light in dark mode — ~1.78:1 online in dark mode, ~2.2:1 offline in
+    // light mode. They now use the tile-relative `map.live*` tokens, identical
+    // in both themes.
     liveMarker: {
       width: theme.size.marker.sm,
       height: theme.size.marker.sm,
       borderWidth: theme.borderWidth.thin,
     },
     liveMarkerOnline: {
-      backgroundColor: theme.color.feedback.successBg,
-      borderColor: theme.color.text.success,
+      backgroundColor: theme.color.map.liveOnlineFill,
+      borderColor: theme.color.map.liveOnline,
     },
     liveMarkerOffline: {
-      backgroundColor: theme.color.surface.tertiary,
-      borderColor: theme.color.border.strong,
+      backgroundColor: theme.color.map.liveOfflineFill,
+      borderColor: theme.color.map.liveOffline,
     },
     liveDot: {
       width: theme.spacing.sm,
       height: theme.spacing.sm,
       borderRadius: theme.radius.full,
-      backgroundColor: theme.color.text.success,
+      backgroundColor: theme.color.map.liveOnline,
     },
     liveDotOffline: {
-      backgroundColor: theme.color.text.tertiary,
+      backgroundColor: theme.color.map.liveOffline,
     },
   });
 

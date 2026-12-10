@@ -33,6 +33,36 @@ fichier de la liste rend le verrou rouge, en local comme en CI, et `harness-guar
    suppression. `develop` est la branche par défaut, car `harness-guard` tourne sur
    `pull_request_target`, qui lit le workflow de la branche par défaut. Le label `harness-change`
    existe (il a servi sur la PR #4).
+6. ~~**Autoriser `pull_request_target`**~~ : fait le 2026-12-07 (J-074). Depuis le 2026-12-02,
+   GitHub bloque cet événement par défaut sur les dépôts publics : `harness-guard` finissait en
+   « Startup failure », sans démarrer. La politique Actions `allow-harness-guard` du dépôt
+   l'autorise **pour le seul** `.github/workflows/harness-guard.yml`. Elle vit dans les réglages
+   GitHub (Settings → Actions → Policies), pas dans le code. Ne pas l'étendre à tous les workflows :
+   la règle est une liste d'autorisation, elle bloquerait `pull_request` et `push`, donc
+   `check.yml`. Pour la vérifier :
+
+   ```bash
+   gh api repos/CEDRIC-code1982/Mivro/actions/policies
+   ```
+
+   Pour la recréer, si elle disparaît, envoyer ce corps par
+   `gh api -X POST -H "X-GitHub-Api-Version: 2026-03-10" repos/CEDRIC-code1982/Mivro/actions/policies --input <fichier>` :
+
+   ```json
+   {
+     "name": "allow-harness-guard",
+     "enforcement": "active",
+     "conditions": {
+       "workflow_path": { "include": [".github/workflows/harness-guard.yml"], "exclude": [] }
+     },
+     "rules": [
+       {
+         "type": "restrict_action_events",
+         "parameters": { "allowed_events": ["pull_request_target"] }
+       }
+     ]
+   }
+   ```
 
 À partir de là, toute PR qui touche le harness exige que tu poses le label `harness-change`.
 
@@ -199,9 +229,181 @@ Surface d'écriture effective, auditée après déploiement :
 Les trois chemins ouverts vivent sous un `$sessionId` qui est un UUID non devinable : c'est le
 modèle **capability URL** assumé pour le MVP sans auth. Détail dans `database.rules.README.md`.
 
-⚠️ Dette connue : **pas de `$other: { ".validate": false }` au niveau `sessions/$sessionId`**. Un
-client qui connaît l'UUID peut donc écrire un nœud frère arbitraire à côté de `meta`, `members` et
-`participants`. À durcir avec Firebase Anonymous Auth — voir `TODO.md > Dette technique`.
+### ✅ Redéployer les règles RTDB (branche `fix/regles-rtdb-niveau-session`, 2026-11-16)
+
+> ✅ Remplacé par le déploiement « Anonymous Auth » ci-dessous, puis par celui de l'index
+> `memberUids` (2026-12-04) : `database.rules.json` contient ces règles. La vérification sur deux
+> appareils est reprise par les sections ⏳ plus bas.
+
+Les règles déployées le 2026-08-24 n'accordent rien au niveau `sessions/$sessionId`. Or le partage
+F5 y lit la session entière (`get`, `onValue`), la crée (`update` de `meta` + `members`) et la
+supprime (`remove`), et le temps réel F4 lit le nœud `participants` : ces appels sont refusés, car
+les règles RTDB ne sont pas des filtres. La branche ouvre ce niveau en lecture, n'y autorise
+l'écriture que pour créer ou supprimer une session entière, et refuse tout nœud frère (`$other`).
+Le re-partage, que ces règles refusent, est corrigé côté client sur la même branche : une session
+déjà partagée réutilise son lien sans écrire en base. Une fois la branche fusionnée :
+
+```bash
+firebase deploy --only database
+```
+
+Puis, sur deux appareils : créer un partage, le rejoindre par le lien, voir les positions en temps
+réel, **appuyer une seconde fois sur « Partager »** côté propriétaire puis côté invité (la share
+sheet se rouvre avec le même lien, sans alerte d'erreur), puis, **pendant que l'invité partage sa
+position**, appuyer sur « Terminer la session » côté propriétaire (carte), puis « Terminer » :
+la session doit disparaître de la console RTDB et
+aucun nœud `sessions/<id>` ne doit réapparaître après le point GPS suivant de l'invité. L'invité
+voit l'alerte « Session terminée » (`share:ended`), son suivi s'arrête et sa copie locale de la
+session est vidée.
+
+| Chemin après redéploiement    | Accès                                                        |
+| ----------------------------- | ------------------------------------------------------------ |
+| `/sessions/$sessionId`        | lecture ouverte ; écriture = création ou suppression entière |
+| `/sessions/$sessionId/$other` | refusé                                                       |
+
+### ✅ Redéployer les règles RTDB (branche `fix/regle-meta-immuable`, 2026-11-26)
+
+> ✅ Remplacé par le déploiement « Anonymous Auth » ci-dessous, puis par celui de l'index
+> `memberUids` (2026-12-04) : `database.rules.json` contient ces règles. La vérification sur deux
+> appareils est reprise par les sections ⏳ plus bas.
+
+Le nœud `meta` passe de `".write": true` à
+`".write": "newData.hasChildren(['createdAt', 'expiresAt', 'ownerType', 'status'])"` : un client
+ne peut plus supprimer `meta/expiresAt` ou `meta/status` pour les réécrire ensuite (TTL rallongé,
+session rouverte). Règle provisoire, en attendant Firebase Anonymous Auth ; raisonnement et risque
+résiduel dans `database.rules.README.md`. Si le redéploiement du 2026-11-16 ci-dessus n'est pas
+encore fait, un seul déploiement couvre les deux. Une fois la branche fusionnée :
+
+```bash
+firebase deploy --only database
+```
+
+Puis, sur deux appareils : **créer** un partage côté propriétaire, le **rejoindre** par le lien
+côté invité, et vérifier que le midpoint est recalculé et affiché chez les deux (écriture de
+`meta/midpoint` + `meta/midpointRadius`, qui doit passer sans `permission_denied`).
+
+| Chemin après redéploiement  | Accès                                                                         |
+| --------------------------- | ----------------------------------------------------------------------------- |
+| `/sessions/$sessionId/meta` | écriture seulement si `createdAt`, `expiresAt`, `ownerType`, `status` restent |
+
+### ⏳ Anonymous Auth : fournisseur, build natif, vidage, règles (branches `fix/anonymous-auth`, 2026-11-30, et `fix/finitions-anonymous-auth`, 2026-12-03)
+
+> **État au 2026-12-04** : règles déployées (2026-12-03, puis de nouveau avec l'index `memberUids`
+> le 2026-12-04) ; build natif installé (avec le build `memberUids`, 2026-12-04). Restent à
+> confirmer : fournisseur Anonyme activé (étape 1), vidage de `sessions`
+> (étape 3), vérification sur deux appareils (étape 5).
+
+Les règles exigent désormais une identité anonyme Firebase (ADR-017) : lecture `auth != null`,
+`meta.ownerUid` et champ `uid` dans chaque membre et participant. Depuis le 2026-12-03, elles
+exigent aussi `latitude` et `longitude` ensemble dans `meta/midpoint`. **Un seul déploiement**
+couvre le tout, une fois `fix/finitions-anonymous-auth` fusionnée ; il **remplace** aussi les deux
+redéploiements ci-dessus (✅ remplacés) : `database.rules.json` les contient. `@react-native-firebase/auth`
+est déjà ajouté (liste autorisée, `npm install`, `pod install`, relock : fait le 2026-11-30).
+
+**L'ordre compte.** Les règles refusent tout client non connecté : un build sans l'authentification
+perd l'accès à la base dès le déploiement (pas d'utilisateur en production, rupture acceptée).
+
+1. **Activer le fournisseur Anonyme** — console Firebase, projet `mivro-40125`, connecté avec le
+   compte `cedric.pineau007` : **Authentication** (bouton « Commencer » si c'est la première
+   fois) → onglet **Sign-in method** → **Anonyme** → activer → **Enregistrer**. Sans cette étape,
+   `signInAnonymously` est refusé et tout le partage affiche « Connexion au service … impossible ».
+2. **Build natif** avec l'authentification, sur chaque appareil de test (une fois les deux
+   branches fusionnées) :
+
+   ```bash
+   npm run ios
+   npx react-native run-android
+   ```
+
+   Sur iOS, depuis la fusion de `fix/ios-sdk-27` (2026-12-07), les pods sont des frameworks
+   statiques (J-078) : lancer `cd ios && pod install && cd ..` avant le premier build, puis
+   **Clean Build Folder** (⇧⌘K) dans Xcode. Sans ce `pod install`, le build échoue sur
+   `FirebaseAuth-Swift.h` ou sur des en-têtes non modulaires de `RNFBApp`.
+
+3. **Vider `sessions`** — console Firebase → **Realtime Database** → **Données** → nœud
+   `sessions` → supprimer. Les sessions écrites avant n'ont ni `ownerUid` ni `uid` : plus personne
+   ne pourrait les modifier ni les supprimer sous les nouvelles règles.
+4. **Déployer les règles**, une seule fois (Anonymous Auth et forme de `midpoint` ensemble) :
+
+   ```bash
+   firebase deploy --only database
+   ```
+
+5. **Vérifier sur deux appareils** (liste « Anonymous Auth » de « Vérifs device » plus bas) :
+   créer, partager, rejoindre, suivre, terminer ; puis l'échec d'authentification en mode avion,
+   et la coupure réseau pendant une session partagée.
+
+| Chemin après redéploiement                      | Accès                                                                                      |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `/sessions/$sessionId` (lecture)                | tout utilisateur connecté                                                                  |
+| `/sessions/$sessionId` (écriture)               | suppression seulement, par le propriétaire (`meta.ownerUid`)                               |
+| `/sessions/$sessionId/meta`                     | tout connecté, cinq champs immuables (dont `ownerUid`) ; `midpoint` seul modifiable        |
+| `/sessions/$sessionId/{members,participants}/…` | création sous son `uid`, modification par cet `uid`, suppression aussi par le propriétaire |
+
+Détail par appel client et risques restants : `database.rules.README.md`.
+
+### ⏳ Index `memberUids` : tests, build, puis règles (branche `fix/index-member-uids`, 2026-12-03)
+
+> **État au 2026-12-07** : étapes 1 à 3 faites (tests verts, build installé, règles déployées ;
+> PR #11 fusionnée dans `develop` le 2026-12-07). Reste l'étape 4, la vérification sur deux appareils.
+
+Les règles réservent désormais le midpoint au propriétaire et aux membres indexés
+(`sessions/<id>/memberUids/<uid>`), et la réécriture de `meta` à son propriétaire (ADR-019).
+Aucune migration : **les anciens builds cassent** (pas d'utilisateur en production, rupture
+acceptée).
+
+**L'ordre compte**, dans les deux sens :
+
+- règles en ligne actuelles + nouveau build : la jonction écrit `memberUids`, que ces règles
+  refusent (`$other`) → **jonction refusée en bloc** ;
+- nouvelles règles + ancien build : l'invité n'a pas d'entrée d'index → son `updateMidpoint` est
+  refusé, la jonction échoue après l'écriture du membre.
+
+Les deux ordres cassent donc la jonction pendant la fenêtre entre build et déploiement, mais
+pas avec les mêmes dégâts :
+
+- nouveau build sur les anciennes règles : la mise à jour multi-chemins est refusée en bloc,
+  **rien n'est écrit**, il suffit de rejoindre à nouveau une fois les règles déployées ;
+- ancien build sur les nouvelles règles : le membre est écrit, puis son `updateMidpoint` refusé.
+  La session existant toujours, `JoinSessionUseCase` relance l'erreur sans retirer le membre : il
+  reste un **membre non indexé**, que la re-jonction ne répare pas (voir plus bas), et la session
+  doit être terminée.
+
+D'où l'ordre retenu, dont l'échec se rattrape : tests, build sur tous les appareils de test,
+**puis** déploiement aussitôt, **puis** vérification.
+
+1. **Tests des règles sur l'émulateur** (le sandbox de l'agent ne peut pas les lancer ;
+   55 cas, passés verts le 2026-12-04) :
+
+   ```bash
+   npm run test:rules
+   ```
+
+2. **Installer le nouveau build** (une fois la branche fusionnée) sur chaque appareil de test :
+
+   ```bash
+   npm run ios
+   npx react-native run-android
+   ```
+
+3. **Déployer les règles** :
+
+   ```bash
+   firebase deploy --only database
+   ```
+
+4. **Vérifier sur deux appareils** : créer et partager (propriétaire), rejoindre par le lien
+   (invité) → le midpoint est recalculé chez les deux, sans `permission_denied` ; dans la console
+   RTDB, `sessions/<id>/memberUids/<uid de l'invité>` vaut son `memberId`, et le propriétaire n'a
+   pas d'entrée.
+
+Pas de vidage de `sessions` nécessaire : une session en cours garde ses données, mais un invité
+qui l'a rejointe avant le déploiement n'a pas d'entrée d'index et ne peut plus déplacer son
+midpoint. **Le rejoindre à nouveau ne répare rien**, même sur le nouveau build : son `memberId`
+est déjà dans les membres, la jonction ne réécrit donc ni le membre ni l'entrée d'index
+(`JoinSessionUseCase.ts`, `alreadyMember`), son `updateMidpoint` est refusé et la jonction échoue
+à chaque essai jusqu'à l'expiration de la session. Remède : le propriétaire termine la session
+(ce qui la purge aussi de son appareil), en crée une nouvelle et envoie le nouveau lien.
 
 ### ⏳ Reste à faire
 
@@ -364,7 +566,9 @@ Prérequis : **Google Play Console (25 $ une fois)**.
    `android/app/google-services.json` et `ios/Mivro/GoogleService-Info.plist`.
    ✅ Vérifiés présents et référencés le 2026-08-24 — voir « Configuration Firebase ».
 2. `.env` contient `FIREBASE_DATABASE_URL=https://mivro-40125-default-rtdb.europe-west1.firebasedatabase.app/`.
-3. **Déployer les bonnes règles RTDB** (⚠️ pas les règles all-deny) :
+3. **Déployer les bonnes règles RTDB** (⚠️ pas les règles all-deny), après avoir activé le
+   fournisseur **Anonyme** et installé un build avec l'authentification (ordre : « Anonymous
+   Auth » plus haut ; c'est le même déploiement unique, pas un second) :
    ```bash
    firebase use mivro-40125
    firebase deploy --only database        # publie database.rules.json
@@ -386,6 +590,48 @@ Prérequis : **Google Play Console (25 $ une fois)**.
 | **F7** profil     | Choisir un avatar emoji ; choisir une **photo** (accorder PUIS refuser la permission caméra/galerie → message d'erreur propre) ; éditer le nom ; **texte système à 200 %** → pas de clipping.                                                                             |
 | **F8** biométrie  | Activer le verrou → mettre l'app en arrière-plan → retour → prompt Face ID/Touch ID ; **échouer 3×** → bouton d'échappement (désactiver & continuer) ; device **sans biométrie enrôlée** → repli **code de l'appareil** ; tuer/relancer → reste verrouillée.              |
 | **QA P1**         | VoiceOver annonce les marqueurs de la carte ; texte 200 % sans coupure ; **couper le réseau** → recherche Nominatim affiche un **message d'erreur réseau** (pas d'échec silencieux) ; recherche vide → **EmptyState visible** ; mode avion → erreur GPS gérée.            |
+
+### Finitions F5 (`fix/finitions-f5`, 2026-11-30)
+
+À passer avec le plan de test temps réel (cas T9 : fin de session provoquée par le bouton
+« Terminer la session »).
+
+- [ ] Ouvrir le lien d'une session **terminée** ou **expirée** → message d'erreur directement,
+      sans passer par le choix du point de départ.
+- [ ] Téléphone en **anglais** : ajout par GPS (onglet Création) et point de départ GPS de la
+      jonction → adresse en anglais.
+- [ ] Après « Terminer la session » (propriétaire) ou une fin vue par l'invité → la Carte affiche
+      « Aucune session active » (et non « Calcul en attente »).
+
+### Anonymous Auth (`fix/anonymous-auth`, 2026-11-30)
+
+Après le déploiement ci-dessus (fournisseur, build, vidage, règles), sur deux appareils :
+
+- [ ] **Créer** une session et la **partager** (propriétaire) → dans la console RTDB, `meta`
+      porte `ownerUid` et chaque membre porte `uid` ; **Authentication → Users** liste un
+      utilisateur anonyme.
+- [ ] **Rejoindre** par le lien (invité) → le midpoint est recalculé chez les deux, sans
+      `permission_denied`.
+- [ ] **Suivre** : partager sa position des deux côtés → chaque marqueur bouge chez l'autre ;
+      `participants/<id>` porte `uid`.
+- [ ] **Terminer** la session (propriétaire, bouton « Terminer la session ») → le nœud
+      `sessions/<id>` disparaît, l'invité voit « Session terminée ».
+- [ ] **Échec d'authentification** : sur une installation **neuve** (l'identité anonyme est
+      gardée d'un lancement à l'autre ; une fois créée, le mode avion donne une erreur réseau, pas
+      celle-ci), mode avion, ouvrir un lien d'invitation → la vérification échoue en silence et
+      le choix du point de départ s'affiche (fail-open) → saisir une adresse, « Rejoindre » →
+      « Connexion au service de partage impossible. Vérifie ta connexion et réessaie. » avec
+      « Réessayer » ; couper le mode avion, « Réessayer » → la jonction passe.
+- [ ] Téléphone en **anglais** : même cas → « Could not connect to the sharing service. Check
+      your connection and try again. »
+- [ ] **Coupure réseau pendant une session partagée** (`fix/finitions-anonymous-auth`,
+      2026-12-03) : les deux appareils dans la session, positions partagées, mode avion sur l'un →
+      **aucun** message « La session n'est plus synchronisée » ni bouton « Réessayer » ne doit
+      apparaître : l'identité anonyme est gardée et RTDB attend le réseau sans couper l'écoute ;
+      la session reste affichée. Couper le mode avion → roster, midpoint et marqueurs se remettent
+      à jour seuls. Le message et « Réessayer » ne viennent que d'un vrai échec d'abonnement
+      (connexion anonyme refusée, écoute coupée par le serveur) : pas de geste simple pour le
+      provoquer à la main, il est couvert par les tests (adapters, hooks, `MapScreen`).
 
 ### Filet RGPD (avant la beta, pas avant les tests)
 

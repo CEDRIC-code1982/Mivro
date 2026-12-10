@@ -35,8 +35,36 @@ describe('TrackParticipantsUseCase', () => {
 
       const result = useCase.subscribe(SESSION_ID, onUpdate);
 
-      expect(service.subscribeToSession).toHaveBeenCalledWith(SESSION_ID, onUpdate);
+      expect(service.subscribeToSession).toHaveBeenCalledWith(SESSION_ID, onUpdate, undefined);
       expect(result).toBe(unsubscribe);
+    });
+
+    it('relays onError to realtimeService.subscribeToSession', () => {
+      const service = mock<IRealtimeService>();
+      service.subscribeToSession.mockReturnValue(jest.fn());
+      const useCase = new TrackParticipantsUseCase(service);
+      const onUpdate = jest.fn();
+      const onError = jest.fn();
+
+      useCase.subscribe(SESSION_ID, onUpdate, onError);
+
+      expect(service.subscribeToSession).toHaveBeenCalledWith(SESSION_ID, onUpdate, onError);
+    });
+
+    it('forwards a later subscription failure to onError (onError path)', () => {
+      const service = mock<IRealtimeService>();
+      const failure = new RealtimeError('Listener cancelled', 'permission_denied');
+      service.subscribeToSession.mockImplementation((_id, _handler, errorHandler) => {
+        errorHandler?.(failure);
+        return jest.fn();
+      });
+      const useCase = new TrackParticipantsUseCase(service);
+      const onError = jest.fn();
+
+      useCase.subscribe(SESSION_ID, jest.fn(), onError);
+
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError).toHaveBeenCalledWith(failure);
     });
 
     it('propagates the unsubscribe function from the service', () => {

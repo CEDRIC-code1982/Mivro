@@ -69,6 +69,10 @@ modulaire**).
   `google-services.json` (Android) + `use_modular_headers!` (Podfile, pods Swift
   Firebase). Au runtime seulement — `tsc` compile sans ces fichiers. → action
   externe (PAUSE OBLIGATOIRE) : projet Firebase à créer par Cédric.
+  _Amendé le 2026-12-07 : pods en frameworks statiques
+  (`use_frameworks! :linkage => :static`, `$RNFirebaseAsStaticFramework = true`),
+  `use_modular_headers!` retiré — le pod Swift `FirebaseAuth` (ADR-017) ne
+  compilait pas en bibliothèques statiques (JOURNAL J-078)._
 - **Security Rules à écrire** : sans règles restrictives sur
   `sessions/{sessionId}`, la base est ouverte. À définir avant toute mise en
   ligne réelle.
