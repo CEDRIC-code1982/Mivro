@@ -727,6 +727,7 @@ describe('JoinSessionScreen', () => {
       expect(mockSessionShareService.joinSharedSession).not.toHaveBeenCalled();
       expect(mockSessionShareService.updateMidpoint).not.toHaveBeenCalled();
       expect(mockSessionShareService.removeMember).not.toHaveBeenCalled();
+      expect(mockSessionShareService.indexMember).not.toHaveBeenCalled();
     };
 
     it('shows an accessible checking view, then the choice view once the session is eligible', async () => {

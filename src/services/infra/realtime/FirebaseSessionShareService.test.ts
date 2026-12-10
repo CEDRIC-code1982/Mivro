@@ -25,6 +25,10 @@
  *              removeMember clears both in one multi-path update. [ADDED] indexMember writes the
  *              `memberUids/<uid>` entry alone and never rejects.
  *
+ *              [ADDED] Join guard: ensureConnected reads `.info/connected` (no sign-in, no
+ *              write) and rejects with `network` when offline; deleteSharedSession keeps the
+ *              same check through the shared helper.
+ *
  * @module services/infra/realtime/FirebaseSessionShareService.test
  */
 
@@ -1030,6 +1034,52 @@ describe('FirebaseSessionShareService', () => {
   });
 
   // ─── deleteSharedSession ──────────────────────────────────
+  // [ADDED] Join guard — connection check run before the first write of a join.
+  describe('ensureConnected', () => {
+    it('resolves when online, after reading .info/connected on the same database', async () => {
+      await expect(service.ensureConnected()).resolves.toBeUndefined();
+
+      expect(mockRef).toHaveBeenCalledWith({ __mockDatabase: true }, CONNECTED_PATH);
+      expect(mockGet).toHaveBeenCalledWith({ __mockRef: true, path: CONNECTED_PATH });
+      expect(crashReporter.captureException).not.toHaveBeenCalled();
+    });
+
+    it('writes nothing and does not sign in (the connection state is not session data)', async () => {
+      await service.ensureConnected();
+
+      expect(mockUpdate).not.toHaveBeenCalled();
+      expect(mockRemove).not.toHaveBeenCalled();
+      expect(authService.ensureSignedIn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['false', false],
+      ['null', null],
+    ])(
+      'rejects with network and reports once when .info/connected is %s',
+      async (_label, value) => {
+        mockConnected(value);
+
+        await expect(service.ensureConnected()).rejects.toMatchObject({
+          name: 'SessionShareError',
+          code: 'network',
+        });
+        expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+        expect(mockUpdate).not.toHaveBeenCalled();
+      },
+    );
+
+    it('maps and reports a failure of the .info/connected read', async () => {
+      mockGet.mockRejectedValue(new Error('permission denied'));
+
+      await expect(service.ensureConnected()).rejects.toMatchObject({
+        name: 'SessionShareError',
+        code: 'permission_denied',
+      });
+      expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('deleteSharedSession', () => {
     it('removes the whole session node (RGPD)', async () => {
       await service.deleteSharedSession(SESSION_ID);
