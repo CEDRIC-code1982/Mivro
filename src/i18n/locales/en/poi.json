@@ -59,7 +59,9 @@
     "server_error": "POI service unavailable. Try again later.",
     "query_timeout": "Search took too long. Select fewer categories or try again later.",
     "parse_error": "Invalid server response.",
-    "unknown": "Unexpected error."
+    "unknown": "Unexpected error.",
+    "retry": "Try again",
+    "retryHint": "Runs the search for places around the meeting point again"
   },
   "mapView": {
     "participantMarkerHint": "Shows this participant's starting point",

@@ -1,14 +1,13 @@
 /**
  * @file EmptyState.test.tsx
- * @description Tests unitaires de la molecule EmptyState.
- *              Unit tests for the EmptyState molecule.
+ * @description Unit tests for the EmptyState molecule.
  *
  * @module components/molecules/EmptyState/EmptyState.test
  */
 
-// [ADDED] Tests unitaires EmptyState
+// [ADDED] EmptyState unit tests
 
-import { render } from '@testing-library/react-native';
+import { fireEvent, render } from '@testing-library/react-native';
 import { MapPin } from 'lucide-react-native';
 import React from 'react';
 import EmptyState from '@components/molecules/EmptyState';
@@ -86,5 +85,84 @@ describe('EmptyState', () => {
     const { getByTestId } = render(<EmptyState title="Aucun résultat" testID="empty" />);
 
     expect(getByTestId('empty').props.accessibilityHint).toBeUndefined();
+  });
+
+  describe('action', () => {
+    it('renders no button without an action (unchanged usage)', () => {
+      const { queryByRole, queryByTestId } = render(
+        <EmptyState title="Aucun résultat" testID="empty" />,
+      );
+
+      expect(queryByRole('button')).toBeNull();
+      expect(queryByTestId('empty-action')).toBeNull();
+    });
+
+    it('renders a button reachable by its role and label, with its hint', () => {
+      const { getByRole } = render(
+        <EmptyState
+          title="Recherche impossible"
+          action={{ label: 'Réessayer', onPress: jest.fn(), accessibilityHint: 'Relance' }}
+          testID="empty"
+        />,
+      );
+
+      const button = getByRole('button', { name: 'Réessayer' });
+      expect(button.props.accessibilityHint).toBe('Relance');
+      expect(button.props.accessibilityState).toEqual({ disabled: false, busy: false });
+    });
+
+    it('keeps the container out of a single accessible group, so the button stays reachable', () => {
+      const { getByTestId } = render(
+        <EmptyState
+          title="Recherche impossible"
+          action={{ label: 'Réessayer', onPress: jest.fn() }}
+          testID="empty"
+        />,
+      );
+
+      expect(getByTestId('empty').props.accessible).not.toBe(true);
+    });
+
+    it('calls onPress when the button is pressed', () => {
+      const onPress = jest.fn();
+      const { getByRole } = render(
+        <EmptyState title="Recherche impossible" action={{ label: 'Réessayer', onPress }} />,
+      );
+
+      fireEvent.press(getByRole('button', { name: 'Réessayer' }));
+
+      expect(onPress).toHaveBeenCalledTimes(1);
+    });
+
+    it('disables the button and shows a spinner while the action is loading', () => {
+      const onPress = jest.fn();
+      const { getByRole, getByTestId } = render(
+        <EmptyState
+          title="Recherche impossible"
+          description="Pas de connexion."
+          action={{ label: 'Réessayer', onPress, isLoading: true }}
+          testID="empty"
+        />,
+      );
+
+      const button = getByRole('button', { name: 'Réessayer' });
+      expect(button.props.accessibilityState).toEqual({ disabled: true, busy: true });
+      expect(getByTestId('empty-action-loading')).toBeTruthy();
+
+      fireEvent.press(button);
+      expect(onPress).not.toHaveBeenCalled();
+    });
+
+    it('shows no spinner when the action is idle', () => {
+      const { queryByTestId } = render(
+        <EmptyState
+          title="Recherche impossible"
+          action={{ label: 'Réessayer', onPress: jest.fn() }}
+          testID="empty"
+        />,
+      );
+
+      expect(queryByTestId('empty-action-loading')).toBeNull();
+    });
   });
 });

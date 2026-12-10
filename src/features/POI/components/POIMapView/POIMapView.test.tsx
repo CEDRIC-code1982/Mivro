@@ -13,7 +13,7 @@ import type { Coordinates } from '@entities/Location';
 import type { Participant } from '@entities/MidpointSession';
 import type { PointOfInterest } from '@entities/PointOfInterest';
 import POIMapView from '@features/POI/components/POIMapView';
-import { POIError } from '@services/domain/poi/IPOIService';
+import { POIError, type POIErrorCode } from '@services/domain/poi/IPOIService';
 
 // ─── Mock i18n ─────────────────────────────────────────────
 jest.mock('react-i18next', () => ({
@@ -212,6 +212,94 @@ describe('POIMapView', () => {
 
       expect(getByText('errors.unknown')).toBeTruthy();
       expect(queryByText('raw technical message')).toBeNull();
+    });
+
+    it.each<POIErrorCode>([
+      'network',
+      'server_error',
+      'query_timeout',
+      'parse_error',
+      'rate_limited',
+    ])('offers "Retry" in the error banner for a POIError %s and relaunches on press', (code) => {
+      const onRetry = jest.fn();
+      const { getByRole } = render(
+        <POIMapView
+          {...defaultProps}
+          error={new POIError('technical message', code)}
+          onRetry={onRetry}
+          testID="map"
+        />,
+      );
+
+      const button = getByRole('button', { name: 'errors.retry' });
+      expect(button.props.accessibilityHint).toBe('errors.retryHint');
+      fireEvent.press(button);
+
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the retry button out of the announced status group', () => {
+      const { getByTestId } = render(
+        <POIMapView
+          {...defaultProps}
+          error={new POIError('offline', 'network')}
+          onRetry={jest.fn()}
+          testID="map"
+        />,
+      );
+
+      const status = getByTestId('map-status-error');
+      expect(status.props.accessible).toBe(true);
+      expect(status.props.accessibilityLabel).toBe('errors.title. errors.network');
+      expect(getByTestId('map-status-retry').props.accessibilityRole).toBe('button');
+    });
+
+    it('offers no "Retry" for invalid_input, nor without an onRetry callback', () => {
+      const { queryByRole, rerender } = render(
+        <POIMapView
+          {...defaultProps}
+          error={new POIError('radius out of bounds', 'invalid_input')}
+          onRetry={jest.fn()}
+          testID="map"
+        />,
+      );
+      expect(queryByRole('button', { name: 'errors.retry' })).toBeNull();
+
+      rerender(
+        <POIMapView {...defaultProps} error={new POIError('offline', 'network')} testID="map" />,
+      );
+      expect(queryByRole('button', { name: 'errors.retry' })).toBeNull();
+    });
+
+    it('offers no "Retry" on the loading and empty banners', () => {
+      const { queryByRole, rerender } = render(
+        <POIMapView {...defaultProps} isLoading onRetry={jest.fn()} testID="map" />,
+      );
+      expect(queryByRole('button', { name: 'errors.retry' })).toBeNull();
+
+      rerender(<POIMapView {...defaultProps} pois={[]} onRetry={jest.fn()} testID="map" />);
+      expect(queryByRole('button', { name: 'errors.retry' })).toBeNull();
+    });
+
+    it('keeps the error message and disables the button while the relaunch runs', () => {
+      const onRetry = jest.fn();
+      const { getByRole, getByText, getByTestId } = render(
+        <POIMapView
+          {...defaultProps}
+          error={new POIError('offline', 'network')}
+          onRetry={onRetry}
+          isRetrying
+          testID="map"
+        />,
+      );
+
+      expect(getByText('errors.network')).toBeTruthy();
+      const button = getByRole('button', { name: 'errors.retry' });
+      expect(button.props.accessibilityState).toEqual({ disabled: true, busy: true });
+      expect(getByTestId('map-status-retry-loading')).toBeTruthy();
+
+      fireEvent.press(button);
+      expect(onRetry).not.toHaveBeenCalled();
     });
 
     it('keeps the zone circle and the markers visible under the error banner', () => {

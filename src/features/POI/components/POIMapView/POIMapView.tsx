@@ -17,6 +17,8 @@
  *   onPressPOI={(poi) => setSelectedPOI(poi)}
  *   isLoading={isLoading}
  *   error={error}
+ *   onRetry={refetch}
+ *   isRetrying={isFetching}
  * />
  * ```
  *
@@ -29,13 +31,13 @@ import { useTheme, type Theme } from '@theme';
 import { AlertCircle, SearchX } from 'lucide-react-native';
 import React, { useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
 import MapView, { Circle, Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 import { Text } from '@components/atoms';
 import type { Coordinates } from '@entities/Location';
 import type { Participant } from '@entities/MidpointSession';
 import type { PointOfInterest } from '@entities/PointOfInterest';
-import { poiErrorKey } from '@features/POI/utils/poiErrorKey';
+import { isRetryablePOIError, poiErrorKey } from '@features/POI/utils/poiErrorKey';
 import { getCategoryIcon } from '@features/POI/utils/poiIcons';
 
 /**
@@ -48,6 +50,8 @@ import { getCategoryIcon } from '@features/POI/utils/poiIcons';
  * @param onPressPOI — POI marker tap callback
  * @param isLoading — POI search in progress (status banner with a spinner)
  * @param error — POI search error (status banner with the translated message)
+ * @param onRetry — Relaunches the search from the error banner ("Retry" button)
+ * @param isRetrying — A relaunch is running: the "Retry" button is disabled and shows a spinner
  * @param testID — Test identifier
  */
 export interface POIMapViewProps {
@@ -60,6 +64,10 @@ export interface POIMapViewProps {
   readonly isLoading?: boolean;
   /** POI search error */
   readonly error?: Error | null | undefined;
+  /** Relaunches the search; without it, the error banner has no "Retry" button */
+  readonly onRetry?: () => void;
+  /** A relaunch is running (React Query keeps the error status meanwhile) */
+  readonly isRetrying?: boolean;
   readonly testID?: string;
 }
 
@@ -76,10 +84,13 @@ const EDGE_PADDING = 80;
 /** Icon size inside the status banner */
 const BANNER_ICON_SIZE = 20;
 
-/** Search state shown by the status banner; the error state carries its i18n message key. */
+/**
+ * Search state shown by the status banner; the error state carries its i18n message key and
+ * whether a manual retry may succeed.
+ */
 type MapStatus =
   | { readonly status: 'loading' | 'empty' }
-  | { readonly status: 'error'; readonly errorKey: string };
+  | { readonly status: 'error'; readonly errorKey: string; readonly canRetry: boolean };
 
 /**
  * Mivro Design System POIMapView molecule.
@@ -99,6 +110,8 @@ const POIMapView: React.FC<POIMapViewProps> = ({
   onPressPOI,
   isLoading = false,
   error = null,
+  onRetry,
+  isRetrying = false,
   testID,
 }) => {
   const theme = useTheme();
@@ -136,7 +149,11 @@ const POIMapView: React.FC<POIMapViewProps> = ({
   const mapStatus: MapStatus | null = isLoading
     ? { status: 'loading' }
     : error != null
-    ? { status: 'error', errorKey: poiErrorKey(error) }
+    ? {
+        status: 'error',
+        errorKey: poiErrorKey(error),
+        canRetry: onRetry != null && isRetryablePOIError(error),
+      }
     : pois.length === 0
     ? { status: 'empty' }
     : null;
@@ -228,7 +245,12 @@ const POIMapView: React.FC<POIMapViewProps> = ({
           pointerEvents="box-none"
           testID={testID ? `${testID}-status` : undefined}
         >
-          <MapStatusBanner {...mapStatus} testID={testID} />
+          <MapStatusBanner
+            {...mapStatus}
+            onRetry={onRetry}
+            isRetrying={isRetrying}
+            testID={testID}
+          />
         </View>
       )}
     </View>
@@ -240,20 +262,28 @@ const POIMapView: React.FC<POIMapViewProps> = ({
  *
  * @param status — Search state to show
  * @param errorKey — i18n key of the error message (error state only)
+ * @param canRetry — The error may go away on a manual retry (error state only)
+ * @param onRetry — Relaunches the search ("Retry" button)
+ * @param isRetrying — A relaunch is running
  * @param testID — Test identifier of the parent map view
  */
-type MapStatusBannerProps = MapStatus & { readonly testID: string | undefined };
+type MapStatusBannerProps = MapStatus & {
+  readonly onRetry: (() => void) | undefined;
+  readonly isRetrying: boolean;
+  readonly testID: string | undefined;
+};
 
 /**
  * Banner shown at the top of the POI map while the search is loading, failed or found nothing.
  * Same texts as POIListView. The error is announced as an alert; loading and empty go through a
- * polite live region.
+ * polite live region. On a retryable error, a "Retry" button sits next to the text: the text is
+ * its own accessible group, so the button stays a separate element for VoiceOver and TalkBack.
  *
  * @param props — {@link MapStatusBannerProps}
  * @returns The rendered banner
  */
 const MapStatusBanner: React.FC<MapStatusBannerProps> = (props) => {
-  const { status, testID } = props;
+  const { status, onRetry, isRetrying, testID } = props;
   const theme = useTheme();
   const styles = createStyles(theme);
   const { t } = useTranslation('poi');
@@ -270,34 +300,61 @@ const MapStatusBanner: React.FC<MapStatusBannerProps> = (props) => {
       : status === 'empty'
       ? t('list.empty.description')
       : null;
+  // [FIXED] "Pas de bouton Réessayer sur l'erreur POI": same button as POIListView.
+  const retry = props.status === 'error' && props.canRetry ? onRetry : undefined;
 
   return (
-    <View
-      style={[styles.banner, status === 'error' && styles.bannerError]}
-      accessible
-      accessibilityRole={status === 'error' ? 'alert' : 'text'}
-      accessibilityLiveRegion="polite"
-      accessibilityLabel={description === null ? title : `${title}. ${description}`}
-      accessibilityHint={t('mapView.statusHint')}
-      testID={testID ? `${testID}-status-${status}` : undefined}
-    >
-      {status === 'loading' ? (
-        <ActivityIndicator size="small" color={theme.color.text.brand} />
-      ) : status === 'error' ? (
-        <AlertCircle size={BANNER_ICON_SIZE} color={theme.color.text.error} strokeWidth={2} />
-      ) : (
-        <SearchX size={BANNER_ICON_SIZE} color={theme.color.text.secondary} strokeWidth={2} />
-      )}
-      <View style={styles.bannerText}>
-        <Text variant="body" weight="semibold">
-          {title}
-        </Text>
-        {description !== null && (
-          <Text variant="caption" color="secondary">
-            {description}
-          </Text>
+    <View style={[styles.banner, status === 'error' && styles.bannerError]}>
+      <View
+        style={styles.bannerStatus}
+        accessible
+        accessibilityRole={status === 'error' ? 'alert' : 'text'}
+        accessibilityLiveRegion="polite"
+        accessibilityLabel={description === null ? title : `${title}. ${description}`}
+        accessibilityHint={t('mapView.statusHint')}
+        testID={testID ? `${testID}-status-${status}` : undefined}
+      >
+        {status === 'loading' ? (
+          <ActivityIndicator size="small" color={theme.color.text.brand} />
+        ) : status === 'error' ? (
+          <AlertCircle size={BANNER_ICON_SIZE} color={theme.color.text.error} strokeWidth={2} />
+        ) : (
+          <SearchX size={BANNER_ICON_SIZE} color={theme.color.text.secondary} strokeWidth={2} />
         )}
+        <View style={styles.bannerText}>
+          <Text variant="body" weight="semibold">
+            {title}
+          </Text>
+          {description !== null && (
+            <Text variant="caption" color="secondary">
+              {description}
+            </Text>
+          )}
+        </View>
       </View>
+      {retry !== undefined && (
+        <Pressable
+          onPress={retry}
+          disabled={isRetrying}
+          style={({ pressed }) => [styles.retryButton, pressed ? styles.retryPressed : undefined]}
+          accessibilityRole="button"
+          accessibilityLabel={t('errors.retry')}
+          accessibilityHint={t('errors.retryHint')}
+          accessibilityState={{ disabled: isRetrying, busy: isRetrying }}
+          testID={testID ? `${testID}-status-retry` : undefined}
+        >
+          {isRetrying && (
+            <ActivityIndicator
+              size="small"
+              color={theme.color.text.brand}
+              testID={testID ? `${testID}-status-retry-loading` : undefined}
+            />
+          )}
+          <Text variant="body" weight="semibold" color="brand">
+            {t('errors.retry')}
+          </Text>
+        </Pressable>
+      )}
     </View>
   );
 };
@@ -364,9 +421,29 @@ const createStyles = (theme: Theme) =>
     bannerError: {
       borderColor: theme.color.border.error,
     },
+    // Icon + text: the single accessible element announcing the search state
+    bannerStatus: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: theme.spacing.sm,
+    },
     bannerText: {
       flex: 1,
       gap: theme.spacing.xxs,
+    },
+    // Text button on the opaque banner surface (text.brand passes AA on it);
+    // minHeight covers the 44 pt / 48 dp touch target (A11Y-002)
+    retryButton: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: theme.spacing.xs,
+      minHeight: theme.touchTarget.min,
+      paddingHorizontal: theme.spacing.sm,
+      borderRadius: theme.radius.sm,
+    },
+    retryPressed: {
+      backgroundColor: theme.color.surface.tertiary,
     },
   });
 

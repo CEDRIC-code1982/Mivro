@@ -11,6 +11,8 @@
  *   onPressPOI={(poi) => setSelectedPOI(poi)}
  *   isLoading={isLoading}
  *   error={error}
+ *   onRetry={refetch}
+ *   isRetrying={isFetching}
  * />
  * ```
  *
@@ -29,7 +31,7 @@ import EmptyState from '@components/molecules/EmptyState';
 import type { Coordinates } from '@entities/Location';
 import type { PointOfInterest } from '@entities/PointOfInterest';
 import POICard from '@features/POI/components/POICard';
-import { poiErrorKey } from '@features/POI/utils/poiErrorKey';
+import { isRetryablePOIError, poiErrorKey } from '@features/POI/utils/poiErrorKey';
 import { distanceBetween } from '@services/utils/geo';
 
 /**
@@ -40,6 +42,8 @@ import { distanceBetween } from '@services/utils/geo';
  * @param onPressPOI — POI tap callback
  * @param isLoading — Loading state
  * @param error — Optional error
+ * @param onRetry — Relaunches the search from the error state ("Retry" button)
+ * @param isRetrying — A relaunch is running: the "Retry" button is disabled and shows a spinner
  * @param testID — Test identifier
  */
 export interface POIListViewProps {
@@ -53,6 +57,10 @@ export interface POIListViewProps {
   readonly isLoading?: boolean;
   /** Optional error */
   readonly error?: Error | null | undefined;
+  /** Relaunches the search; without it, the error state has no "Retry" button */
+  readonly onRetry?: () => void;
+  /** A relaunch is running (React Query keeps the error status meanwhile) */
+  readonly isRetrying?: boolean;
   /** Test identifier */
   readonly testID?: string;
 }
@@ -80,6 +88,8 @@ const POIListView: React.FC<POIListViewProps> = ({
   onPressPOI,
   isLoading = false,
   error = null,
+  onRetry,
+  isRetrying = false,
   testID,
 }) => {
   const { t } = useTranslation('poi');
@@ -108,6 +118,8 @@ const POIListView: React.FC<POIListViewProps> = ({
   }
 
   // ─── Error state ───────────────────────────────────────────
+  // [FIXED] "Pas de bouton Réessayer sur l'erreur POI": the only way out was to change a filter
+  // or leave the screen. The message stays shown during the relaunch (isRetrying).
   if (error != null) {
     return (
       <View style={styles.centerContainer} {...(testID != null && { testID: `${testID}-error` })}>
@@ -115,6 +127,15 @@ const POIListView: React.FC<POIListViewProps> = ({
           icon={AlertCircle}
           title={t('errors.title')}
           description={t(poiErrorKey(error))}
+          {...(onRetry != null &&
+            isRetryablePOIError(error) && {
+              action: {
+                label: t('errors.retry'),
+                onPress: onRetry,
+                accessibilityHint: t('errors.retryHint'),
+                isLoading: isRetrying,
+              },
+            })}
           {...(testID != null && { testID: `${testID}-error-state` })}
         />
       </View>

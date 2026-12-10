@@ -39,3 +39,17 @@ export const poiErrorKey = (error: Error): string => {
   }
   return 'errors.unknown';
 };
+
+/**
+ * Tells whether the POI error screen should offer a "Retry" button.
+ *
+ * Every error is worth a manual retry except `invalid_input`: it comes from inputs the user
+ * cannot fix by retrying (missing center or radius, radius out of bounds), so the same request
+ * would fail again. A `rate_limited` error stays retryable: the button is pressed by the user,
+ * after the wait the message asks for, not in a loop.
+ *
+ * @param error — Error surfaced by usePOIQuery
+ * @returns `true` when a retry may succeed
+ */
+export const isRetryablePOIError = (error: Error): boolean =>
+  !(error instanceof POIError && error.code === 'invalid_input');

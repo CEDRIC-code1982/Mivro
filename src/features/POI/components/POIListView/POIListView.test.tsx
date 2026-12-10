@@ -29,6 +29,8 @@ jest.mock('react-i18next', () => ({
         'errors.query_timeout': 'La recherche a pris trop de temps.',
         'errors.parse_error': 'Réponse invalide du serveur.',
         'errors.unknown': 'Erreur inattendue.',
+        'errors.retry': 'Réessayer',
+        'errors.retryHint': 'Relance la recherche des lieux',
         'categories.restaurant': 'Restaurants',
         'categories.cafe': 'Cafés',
         'detail.actions.navigate': 'Y aller',
@@ -127,6 +129,87 @@ describe('POIListView', () => {
     expect(getByText('Recherche impossible')).toBeTruthy();
     expect(getByText('Erreur inattendue.')).toBeTruthy();
     expect(queryByText('Network failed')).toBeNull();
+  });
+
+  describe('"Retry" button on the error state', () => {
+    it.each<POIErrorCode>([
+      'network',
+      'server_error',
+      'query_timeout',
+      'parse_error',
+      'rate_limited',
+    ])('offers "Retry" for a POIError %s and relaunches the search on press', (code) => {
+      const onRetry = jest.fn();
+      const { getByRole } = render(
+        <POIListView
+          {...defaultProps}
+          error={new POIError('technical message', code)}
+          onRetry={onRetry}
+          testID="list"
+        />,
+      );
+
+      const button = getByRole('button', { name: 'Réessayer' });
+      expect(button.props.accessibilityHint).toBe('Relance la recherche des lieux');
+      fireEvent.press(button);
+
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it('offers "Retry" for an untyped error', () => {
+      const { getByRole } = render(
+        <POIListView
+          {...defaultProps}
+          error={new Error('Network failed')}
+          onRetry={jest.fn()}
+          testID="list"
+        />,
+      );
+
+      expect(getByRole('button', { name: 'Réessayer' })).toBeTruthy();
+    });
+
+    it('offers no "Retry" for invalid_input: the same request would fail again', () => {
+      const { queryByRole } = render(
+        <POIListView
+          {...defaultProps}
+          error={new POIError('radius out of bounds', 'invalid_input')}
+          onRetry={jest.fn()}
+          testID="list"
+        />,
+      );
+
+      expect(queryByRole('button', { name: 'Réessayer' })).toBeNull();
+    });
+
+    it('offers no "Retry" without an onRetry callback', () => {
+      const { queryByRole } = render(
+        <POIListView {...defaultProps} error={new POIError('offline', 'network')} testID="list" />,
+      );
+
+      expect(queryByRole('button', { name: 'Réessayer' })).toBeNull();
+    });
+
+    it('keeps the message and disables the button while the relaunch runs', () => {
+      const onRetry = jest.fn();
+      const { getByRole, getByText, getByTestId } = render(
+        <POIListView
+          {...defaultProps}
+          error={new POIError('offline', 'network')}
+          onRetry={onRetry}
+          isRetrying
+          testID="list"
+        />,
+      );
+
+      expect(getByText('Pas de connexion.')).toBeTruthy();
+      const button = getByRole('button', { name: 'Réessayer' });
+      expect(button.props.accessibilityState).toEqual({ disabled: true, busy: true });
+      expect(getByTestId('list-error-state-action-loading')).toBeTruthy();
+
+      fireEvent.press(button);
+      expect(onRetry).not.toHaveBeenCalled();
+    });
   });
 
   it('shows empty state when pois list is empty', () => {
