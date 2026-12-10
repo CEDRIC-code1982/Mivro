@@ -1,13 +1,44 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-12-10 (garde de la jonction : hors ligne et délai de 15 s). Avant :
-> 2026-12-10, robustesse F5 : re-jonction d'un membre non indexé, fin de session sans midpoint.
+> Dernière mise à jour : 2026-12-10 (bouton « Réessayer » sur l'erreur de recherche POI). Avant :
+> 2026-12-10, garde de la jonction : hors ligne et délai de 15 s.
+> Avant : 2026-12-10, robustesse F5 : re-jonction d'un membre non indexé, fin de session sans midpoint.
 > Avant : 2026-12-10, intégration de `develop` dans `fix/a11y-003-hints`.
 > Avant : 2026-12-07, intégration de `fix/ios-sdk-27` dans `develop`, journal renuméroté J-076 et J-077 ;
 > pods iOS en frameworks statiques pour FirebaseAuth, J-078. Avant : 2026-12-04, finitions de docs
 > obsolètes. Avant : 2026-12-03, index `memberUids`, ADR-019 ; tests des règles RTDB sur
 > l'émulateur, ADR-018 ; correctif `publishLocation`, J-072.
+
+## Bouton « Réessayer » sur l'erreur POI (2026-12-10, branche `fix/poi-reessayer`)
+
+Reste P3 du TODO : une recherche de lieux en échec ne laissait aucune action à l'utilisateur, à
+part quitter l'écran et y revenir.
+
+- **`EmptyState`** : nouvelle prop facultative `action` (`EmptyStateAction` : libellé, `onPress`,
+  hint, `isLoading`), rendue en bouton sous la description (cible de 48, paire
+  `interactive.brand` / `onBrand`). Pendant `isLoading`, le bouton est désactivé
+  (`accessibilityState` `disabled` et `busy`) et affiche un indicateur. Le conteneur n'est pas
+  `accessible`, sinon il masquerait le bouton au lecteur d'écran.
+- **Liste et carte** : `POIListView` passe l'action à son état d'erreur ; le bandeau d'erreur de
+  `POIMapView` porte un bouton « Réessayer » à côté du groupe de statut (frère et non enfant, pour
+  la même raison). Les deux reçoivent `onRetry` et `isRetrying` de `POIScreen`.
+- **Codes concernés** : `isRetryablePOIError` (`utils/poiErrorKey.ts`) écarte seulement
+  `invalid_input`, où la même requête échouerait de nouveau. `rate_limited` garde le bouton : la
+  relance est manuelle.
+- **Relance** : `POIScreen` appelle `refetch()` de `usePOIQuery`. Avec React Query v5, le statut
+  reste `error` pendant la relance et `isLoading` reste faux : c'est `isFetching` qui désactive le
+  bouton, et le message d'erreur reste affiché jusqu'à la réponse.
+- **i18n** : `poi:errors.retry` (« Réessayer » / « Try again ») et `poi:errors.retryHint`, FR et EN.
+  Le hint FR dit « point de rencontre », comme le sous-titre et le hint de statut de l'écran.
+- **Tests** : `EmptyState.test.tsx` (6 cas `action`), `poiErrorKey.test.ts`
+  (`isRetryablePOIError`), `POIListView.test.tsx` et `POIMapView.test.tsx` (bouton sur chaque code
+  relançable, absent sur `invalid_input` ou sans `onRetry`, désactivé pendant la relance, bouton
+  hors du groupe de statut de la carte), `POIScreen.integration.test.tsx` (relance depuis la liste
+  puis lieux affichés, relance depuis la carte, `isFetching`, `invalid_input`).
+- **À vérifier sur appareil** (Cédric) : mode avion sur l'onglet Lieux (erreur réseau et bouton),
+  réseau rétabli puis « Réessayer » (indicateur, puis lieux), même chose en vue carte, et VoiceOver
+  qui atteint le bouton dans les deux vues.
 
 ## Garde de la jonction (2026-12-10, branche `fix/garde-jonction`)
 
@@ -1166,7 +1197,7 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 | ---------------------------------- | ---------------------------------------------------------------------- |
 | Fichiers code (`src/`, hors tests) | 124                                                                    |
 | Suites de tests                    | 98                                                                     |
-| Tests (cas) — `npm run check`      | 1983                                                                   |
+| Tests (cas) — `npm run check`      | 2018                                                                   |
 | Entités core                       | 9                                                                      |
 | Ports                              | 10 (+`IAnonymousAuthService`, 2026-11-30)                              |
 | Use cases                          | 9                                                                      |

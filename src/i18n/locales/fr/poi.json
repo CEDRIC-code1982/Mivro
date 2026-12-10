@@ -59,7 +59,9 @@
     "server_error": "Service POI indisponible. Réessaie plus tard.",
     "query_timeout": "La recherche a pris trop de temps. Sélectionne moins de catégories ou réessaie plus tard.",
     "parse_error": "Réponse invalide du serveur.",
-    "unknown": "Erreur inattendue."
+    "unknown": "Erreur inattendue.",
+    "retry": "Réessayer",
+    "retryHint": "Relance la recherche des lieux autour du point de rencontre"
   },
   "mapView": {
     "participantMarkerHint": "Indique le point de départ de ce participant",

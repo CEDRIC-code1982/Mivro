@@ -1,14 +1,12 @@
 /**
  * @file POIScreen.tsx
- * @description Écran F3 — Affichage des POI autour du midpoint avec
- *              toggle Liste/Carte, filtres catégorie et détail bottom sheet.
- *              F3 Screen — POI display around midpoint with List/Map toggle,
+ * @description F3 Screen — POI display around the midpoint with List/Map toggle,
  *              category filters and detail bottom sheet.
  *
  * @module features/POI/screens/POIScreen/POIScreen
  */
 
-// [ADDED] Écran POIScreen — feature F3 complète
+// [ADDED] POIScreen — complete F3 feature
 
 import { useNavigation } from '@react-navigation/native';
 import { useTheme, type Theme } from '@theme';
@@ -30,10 +28,9 @@ import { distanceBetween } from '@services/utils/geo';
 import { useSessionStore } from '@state/useSessionStore';
 
 /**
- * Écran POI F3 — affiche les lieux d'intérêt autour du midpoint calculé.
  * POI Screen F3 — displays points of interest around the computed midpoint.
  *
- * @returns Composant POIScreen / POIScreen component
+ * @returns POIScreen component
  */
 const POIScreen: React.FC = () => {
   const { t } = useTranslation('poi');
@@ -48,24 +45,28 @@ const POIScreen: React.FC = () => {
   const midpoint = isComputed ? session.midpoint : undefined;
   const radius = isComputed ? session.midpointRadius : undefined;
 
-  // ─── État local ─────────────────────────────────────────────
+  // ─── Local state ────────────────────────────────────────────
   const [viewMode, setViewMode] = useState<POIViewMode>('list');
   const [selectedCategories, setSelectedCategories] =
     useState<readonly POICategory[]>(ALL_POI_CATEGORIES);
   const [selectedPOI, setSelectedPOI] = useState<PointOfInterest | null>(null);
 
-  // ─── Query POI ──────────────────────────────────────────────
+  // ─── POI query ──────────────────────────────────────────────
+  // isFetching drives the "Retry" button: after an error, React Query v5 keeps the error status
+  // and isLoading false during a refetch, so isLoading alone would not show the relaunch.
   const {
     data: pois,
     isLoading,
+    isFetching,
     error,
+    refetch,
   } = usePOIQuery({
     center: midpoint ?? null,
     radiusMeters: radius ?? null,
     categories: selectedCategories,
   });
 
-  // ─── Counts par catégorie (pour badges) ─────────────────────
+  // ─── Counts per category (for badges) ───────────────────────
   const categoryCounts = useMemo<Partial<Record<POICategory, number>>>(() => {
     if (!pois) return {};
     const counts: Partial<Record<POICategory, number>> = {};
@@ -75,7 +76,7 @@ const POIScreen: React.FC = () => {
     return counts;
   }, [pois]);
 
-  // ─── Distance du POI sélectionné ───────────────────────────
+  // ─── Distance of the selected POI ──────────────────────────
   const selectedPOIDistance = useMemo(() => {
     if (!selectedPOI || !midpoint) return 0;
     return distanceBetween(midpoint, selectedPOI.coordinates);
@@ -126,7 +127,17 @@ const POIScreen: React.FC = () => {
     navigation.goBack();
   }, [navigation]);
 
-  // ─── Cas : pas de session computed ─────────────────────────
+  // [FIXED] "Pas de bouton Réessayer sur l'erreur POI": relaunches the same query (same
+  // categories, center and radius). refetch does not reject (throwOnError is off): a new failure
+  // comes back through `error`, shown by the views. Called without arguments, so the press event
+  // is never read as refetch options.
+  const handleRetry = useCallback(() => {
+    refetch().catch(() => {
+      // Unreachable with throwOnError off; the failure is rendered from `error`
+    });
+  }, [refetch]);
+
+  // ─── Case: no computed session ─────────────────────────────
   if (!isComputed || !midpoint || !radius) {
     return (
       <View style={styles.emptyContainer} testID="poi-screen-no-session">
@@ -152,13 +163,13 @@ const POIScreen: React.FC = () => {
     );
   }
 
-  // ─── Cas : pas de filtres sélectionnés ─────────────────────
+  // ─── Case: no category selected ────────────────────────────
   const showNoFilters = selectedCategories.length === 0;
   const displayPois = pois ?? [];
 
   return (
     <View style={styles.root} testID="poi-screen">
-      {/* [ADDED] Header : titre + retour */}
+      {/* [ADDED] Header: title + back */}
       <View style={styles.header}>
         <Pressable
           onPress={handleGoBack}
@@ -185,7 +196,7 @@ const POIScreen: React.FC = () => {
         </View>
       </View>
 
-      {/* [ADDED] POIScreenHeader : toggle + filtres */}
+      {/* [ADDED] POIScreenHeader: toggle + filters */}
       <POIScreenHeader
         viewMode={viewMode}
         onViewModeChange={handleViewModeChange}
@@ -197,7 +208,7 @@ const POIScreen: React.FC = () => {
         testID="poi-header"
       />
 
-      {/* [ADDED] Body : vue conditionnelle */}
+      {/* [ADDED] Body: conditional view */}
       <View style={styles.body}>
         {showNoFilters ? (
           <View style={styles.noFiltersContainer} testID="poi-no-filters">
@@ -215,6 +226,8 @@ const POIScreen: React.FC = () => {
             onPressPOI={handlePressPOI}
             isLoading={isLoading}
             error={error ?? null}
+            onRetry={handleRetry}
+            isRetrying={isFetching}
             testID="poi-list"
           />
         ) : (
@@ -226,12 +239,14 @@ const POIScreen: React.FC = () => {
             onPressPOI={handlePressPOI}
             isLoading={isLoading}
             error={error ?? null}
+            onRetry={handleRetry}
+            isRetrying={isFetching}
             testID="poi-map"
           />
         )}
       </View>
 
-      {/* [ADDED] Bottom sheet détail POI (overlay) */}
+      {/* [ADDED] POI detail bottom sheet (overlay) */}
       <POIDetailSheet
         poi={selectedPOI}
         distanceMeters={selectedPOIDistance}

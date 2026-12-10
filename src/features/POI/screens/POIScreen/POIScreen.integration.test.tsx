@@ -16,6 +16,7 @@ import type { Coordinates } from '@entities/Location';
 import type { MidpointSession, Participant } from '@entities/MidpointSession';
 import type { PointOfInterest } from '@entities/PointOfInterest';
 import POIScreen from '@features/POI/screens/POIScreen/POIScreen';
+import { POIError } from '@services/domain/poi/IPOIService';
 import { useSessionStore } from '@state/useSessionStore';
 
 // ─── Mock i18n ──────────────────────────────────────────────
@@ -52,6 +53,8 @@ jest.mock('react-i18next', () => ({
         'detail.actions.navigate': 'Y aller',
         'detail.actions.close': 'Fermer',
         'errors.unknown': 'Erreur inattendue.',
+        'errors.network': 'Pas de connexion.',
+        'errors.retry': 'Réessayer',
       };
       return translations[key] ?? key;
     },
@@ -135,7 +138,9 @@ const mockPOIs: PointOfInterest[] = [
 let mockPOIQueryResult: {
   data: PointOfInterest[] | undefined;
   isLoading: boolean;
+  isFetching?: boolean;
   error: Error | null;
+  refetch?: jest.Mock;
 } = {
   data: mockPOIs,
   isLoading: false,
@@ -301,6 +306,95 @@ describe('POIScreen integration', () => {
     expect(screen.getByTestId('poi-map-status-error')).toBeTruthy();
     expect(screen.getByText('Erreur inattendue.')).toBeTruthy();
     expect(screen.getByTestId('poi-map-circle')).toBeTruthy();
+  });
+
+  describe('"Retry" on a failed search', () => {
+    // refetch mock: the relaunch succeeds, the next render gets the POIs
+    const succeedingRefetch = (): jest.Mock =>
+      jest.fn(() => {
+        mockPOIQueryResult = { data: mockPOIs, isLoading: false, isFetching: false, error: null };
+        return Promise.resolve();
+      });
+
+    it('relaunches the search from the list view and then shows the POIs', () => {
+      useSessionStore.setState({ session: computedSession });
+      const refetch = succeedingRefetch();
+      mockPOIQueryResult = {
+        data: undefined,
+        isLoading: false,
+        isFetching: false,
+        error: new POIError('offline', 'network'),
+        refetch,
+      };
+
+      const { rerender } = render(<POIScreen />);
+      expect(screen.getByText('Pas de connexion.')).toBeTruthy();
+
+      fireEvent.press(screen.getByRole('button', { name: 'Réessayer' }));
+      expect(refetch).toHaveBeenCalledTimes(1);
+      // Called without the press event: it would be read as refetch options
+      expect(refetch).toHaveBeenCalledWith();
+
+      rerender(<POIScreen />);
+      expect(screen.queryByTestId('poi-list-error')).toBeNull();
+      expect(screen.getByText('Le Petit Bistro')).toBeTruthy();
+    });
+
+    it('relaunches the search from the map error banner', () => {
+      useSessionStore.setState({ session: computedSession });
+      const refetch = succeedingRefetch();
+      mockPOIQueryResult = {
+        data: undefined,
+        isLoading: false,
+        isFetching: false,
+        error: new POIError('offline', 'network'),
+        refetch,
+      };
+
+      const { rerender } = render(<POIScreen />);
+      fireEvent.press(screen.getByTestId('poi-header-toggle-map'));
+      fireEvent.press(screen.getByRole('button', { name: 'Réessayer' }));
+      expect(refetch).toHaveBeenCalledTimes(1);
+
+      rerender(<POIScreen />);
+      expect(screen.queryByTestId('poi-map-status-error')).toBeNull();
+    });
+
+    it('keeps the message and disables "Retry" while the relaunch is fetching', () => {
+      useSessionStore.setState({ session: computedSession });
+      const refetch = jest.fn(() => Promise.resolve());
+      mockPOIQueryResult = {
+        data: undefined,
+        isLoading: false,
+        isFetching: true,
+        error: new POIError('offline', 'network'),
+        refetch,
+      };
+
+      render(<POIScreen />);
+
+      expect(screen.getByText('Pas de connexion.')).toBeTruthy();
+      const button = screen.getByRole('button', { name: 'Réessayer' });
+      expect(button.props.accessibilityState).toEqual({ disabled: true, busy: true });
+      fireEvent.press(button);
+      expect(refetch).not.toHaveBeenCalled();
+    });
+
+    it('offers no "Retry" for an invalid_input error', () => {
+      useSessionStore.setState({ session: computedSession });
+      mockPOIQueryResult = {
+        data: undefined,
+        isLoading: false,
+        isFetching: false,
+        error: new POIError('radius out of bounds', 'invalid_input'),
+        refetch: jest.fn(() => Promise.resolve()),
+      };
+
+      render(<POIScreen />);
+
+      expect(screen.getByTestId('poi-list-error')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Réessayer' })).toBeNull();
+    });
   });
 
   it('renders category filter chips', () => {

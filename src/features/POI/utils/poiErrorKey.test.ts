@@ -1,11 +1,12 @@
 /**
  * @file poiErrorKey.test.ts
- * @description Unit tests for poiErrorKey, shared by the POI list and map views.
+ * @description Unit tests for poiErrorKey and isRetryablePOIError, shared by the POI list and
+ *              map views.
  *
  * @module features/POI/utils/poiErrorKey.test
  */
 
-import { poiErrorKey } from '@features/POI/utils/poiErrorKey';
+import { isRetryablePOIError, poiErrorKey } from '@features/POI/utils/poiErrorKey';
 import { POIError, type POIErrorCode } from '@services/domain/poi/IPOIService';
 
 describe('poiErrorKey', () => {
@@ -27,5 +28,25 @@ describe('poiErrorKey', () => {
 
   it('maps an untyped error to the unknown message key', () => {
     expect(poiErrorKey(new Error('raw technical message'))).toBe('errors.unknown');
+  });
+});
+
+describe('isRetryablePOIError', () => {
+  it.each<POIErrorCode>([
+    'rate_limited',
+    'network',
+    'server_error',
+    'query_timeout',
+    'parse_error',
+  ])('offers a retry for the %s code', (code) => {
+    expect(isRetryablePOIError(new POIError('technical message', code))).toBe(true);
+  });
+
+  it('offers no retry for invalid_input: the same request would fail again', () => {
+    expect(isRetryablePOIError(new POIError('radius out of bounds', 'invalid_input'))).toBe(false);
+  });
+
+  it('offers a retry for an untyped error', () => {
+    expect(isRetryablePOIError(new Error('raw technical message'))).toBe(true);
   });
 });
