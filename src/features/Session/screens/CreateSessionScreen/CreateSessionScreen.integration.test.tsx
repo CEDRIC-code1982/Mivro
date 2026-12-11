@@ -1,23 +1,23 @@
 /**
  * @file CreateSessionScreen.test.tsx
- * @description Tests d'intégration légers de CreateSessionScreen (F1).
- *              Lightweight integration tests for CreateSessionScreen (F1).
+ * @description Lightweight integration tests for CreateSessionScreen (F1).
  *
- *              Vérifie le rendu initial, l'ajout de participants,
- *              et l'activation du bouton Continuer.
  *              Verifies initial render, participant addition,
- *              and Continue button activation.
+ *              Continue button activation, and the screen-reader announcement of the GPS
+ *              error, the offline GPS notice and the midpoint error.
  *
  * @module features/Session/screens/CreateSessionScreen/CreateSessionScreen.integration.test
  */
 
-// [ADDED] Tests intégration CreateSessionScreen
+// [ADDED] CreateSessionScreen integration tests
 
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import React from 'react';
+import { AccessibilityInfo, Platform } from 'react-native';
 import type { Location } from '@entities/Location';
 import CreateSessionScreen from '@features/Session/screens/CreateSessionScreen/CreateSessionScreen';
+import { GeolocationError } from '@services/domain/geolocation/IGeolocationService';
 import { useSessionStore } from '@state/useSessionStore';
 import { createTestQueryClient } from '@test-utils/queryClientWrapper';
 
@@ -54,6 +54,8 @@ jest.mock('react-i18next', () => ({
         'actions.continueDisabled': 'Ajoute au moins 2 points pour continuer',
         'errors.gps_permission_denied':
           'Permission de localisation refusée. Active-la dans les réglages.',
+        'notices.gps_address_unresolved':
+          'Point ajouté. Adresse non résolue (hors ligne), coordonnées GPS utilisées.',
         'midpointErrors.no_session': 'Aucune session active.',
         'midpointErrors.too_few_participants': 'Il faut au moins 2 points.',
         'midpointErrors.too_many_participants': 'Maximum 5 points.',
@@ -112,12 +114,12 @@ const fakeLocation: Location = {
   formattedAddress: '1 Rue de Rivoli, Paris, France',
 };
 
-// [FIXED P1] Le use case renvoie désormais { location, addressResolved }
+// [FIXED P1] The use case now returns { location, addressResolved }
 const mockGetCurrentLocationExecute = jest
   .fn()
   .mockResolvedValue({ location: fakeLocation, addressResolved: true });
 
-// [MODIFIED] Mock midpoint UseCase ajouté pour F2
+// [MODIFIED] Midpoint use case mock added for F2
 const mockCalculateMidpointExecute = jest.fn();
 
 jest.mock('@services/serviceContainer', () => ({
@@ -221,7 +223,7 @@ describe('CreateSessionScreen integration', () => {
 
     renderScreen();
 
-    // Ajouter 1er participant
+    // Add the 1st participant
     await act(async () => {
       fireEvent.press(screen.getByTestId('create-autocomplete-gps-button'));
     });
@@ -230,7 +232,7 @@ describe('CreateSessionScreen integration', () => {
       expect(screen.getByText('Participant 1')).toBeTruthy();
     });
 
-    // Ajouter 2ème participant
+    // Add the 2nd participant
     await act(async () => {
       fireEvent.press(screen.getByTestId('create-autocomplete-gps-button'));
     });
@@ -239,19 +241,19 @@ describe('CreateSessionScreen integration', () => {
       expect(screen.getByText('Participant 2')).toBeTruthy();
     });
 
-    // Continue doit être activé
+    // Continue must be enabled
     expect(screen.getByTestId('create-continue-button').props.accessibilityState).toEqual({
       disabled: false,
     });
 
-    // Le hint "Tu peux continuer" doit apparaître
+    // The "Tu peux continuer" hint must appear
     expect(screen.getByText('Tu peux continuer')).toBeTruthy();
   });
 
   it('updates counter in real time', async () => {
     renderScreen();
 
-    // 0 participant
+    // 0 participants
     expect(screen.getByText('0 / 5 points')).toBeTruthy();
 
     await act(async () => {
@@ -260,6 +262,153 @@ describe('CreateSessionScreen integration', () => {
 
     await waitFor(() => {
       expect(screen.getByText('1 / 5 point')).toBeTruthy();
+    });
+  });
+
+  // [ADDED] "Notice GPS de `CreateSessionScreen` non annoncée (A11Y)": VoiceOver ignores
+  // `accessibilityLiveRegion`, so each message is announced on iOS (the default `Platform.OS` of
+  // the Jest preset); Android relies on the live region alone.
+  describe('screen-reader announcements', () => {
+    const PERMISSION_DENIED_TEXT =
+      'Permission de localisation refusée. Active-la dans les réglages.';
+
+    const spyOnAnnounce = () =>
+      jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation();
+
+    const pressGps = async () => {
+      await act(async () => {
+        fireEvent.press(screen.getByTestId('create-autocomplete-gps-button'));
+      });
+    };
+
+    const rejectGpsOnce = () => {
+      mockGetCurrentLocationExecute.mockRejectedValueOnce(
+        new GeolocationError('denied', 'permission_denied'),
+      );
+    };
+
+    /** Adds two participants by GPS, so that "Continue" is enabled. */
+    const addTwoParticipants = async () => {
+      await pressGps();
+      await waitFor(() => {
+        expect(screen.getByText('Participant 1')).toBeTruthy();
+      });
+      await pressGps();
+      await waitFor(() => {
+        expect(screen.getByText('Participant 2')).toBeTruthy();
+      });
+    };
+
+    const failMidpointOnce = () => {
+      mockCalculateMidpointExecute.mockImplementationOnce(() => {
+        throw new Error('boom');
+      });
+    };
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('announces the offline GPS notice with the text it displays', async () => {
+      const announceSpy = spyOnAnnounce();
+      mockGetCurrentLocationExecute.mockResolvedValueOnce({
+        location: fakeLocation,
+        addressResolved: false,
+      });
+      renderScreen();
+
+      await pressGps();
+
+      const notice = await screen.findByTestId('create-gps-notice');
+      expect(announceSpy).toHaveBeenCalledTimes(1);
+      const announced = announceSpy.mock.calls[0]?.[0] ?? '';
+      expect(announced).not.toBe('');
+      expect(notice).toHaveTextContent(announced);
+      expect(screen.getByText(announced).props.accessibilityLiveRegion).toBe('polite');
+    });
+
+    it('announces nothing when the address is resolved', async () => {
+      const announceSpy = spyOnAnnounce();
+      renderScreen();
+
+      await pressGps();
+
+      await waitFor(() => {
+        expect(screen.getByText('Participant 1')).toBeTruthy();
+      });
+      expect(screen.queryByTestId('create-gps-notice')).toBeNull();
+      expect(announceSpy).not.toHaveBeenCalled();
+    });
+
+    it('announces the GPS error, and again when the same error comes back', async () => {
+      const announceSpy = spyOnAnnounce();
+      rejectGpsOnce();
+      rejectGpsOnce();
+      renderScreen();
+
+      await pressGps();
+
+      expect(await screen.findByTestId('create-gps-error')).toHaveTextContent(
+        PERMISSION_DENIED_TEXT,
+      );
+      expect(announceSpy).toHaveBeenCalledTimes(1);
+      expect(announceSpy).toHaveBeenLastCalledWith(PERMISSION_DENIED_TEXT);
+      expect(screen.getByText(PERMISSION_DENIED_TEXT).props.accessibilityLiveRegion).toBe('polite');
+
+      await pressGps();
+
+      await waitFor(() => {
+        expect(announceSpy).toHaveBeenCalledTimes(2);
+      });
+      expect(announceSpy).toHaveBeenLastCalledWith(PERMISSION_DENIED_TEXT);
+    });
+
+    it('announces the midpoint error, and again on a second failed "Continue"', async () => {
+      const announceSpy = spyOnAnnounce();
+      renderScreen();
+      await addTwoParticipants();
+      failMidpointOnce();
+      failMidpointOnce();
+
+      act(() => {
+        fireEvent.press(screen.getByTestId('create-continue-button'));
+      });
+
+      const errorText = 'Erreur inattendue : boom';
+      expect(screen.getByTestId('midpoint-error')).toHaveTextContent(errorText);
+      expect(announceSpy).toHaveBeenCalledTimes(1);
+      expect(announceSpy).toHaveBeenLastCalledWith(errorText);
+      expect(screen.getByText(errorText).props.accessibilityLiveRegion).toBe('polite');
+      expect(mockNavigate).not.toHaveBeenCalled();
+
+      act(() => {
+        fireEvent.press(screen.getByTestId('create-continue-button'));
+      });
+
+      expect(announceSpy).toHaveBeenCalledTimes(2);
+      expect(announceSpy).toHaveBeenLastCalledWith(errorText);
+    });
+
+    it('leaves the three messages to the live region on Android', async () => {
+      const restorePlatform = jest.replaceProperty(Platform, 'OS', 'android');
+      const announceSpy = spyOnAnnounce();
+      mockGetCurrentLocationExecute
+        .mockResolvedValueOnce({ location: fakeLocation, addressResolved: false })
+        .mockResolvedValueOnce({ location: fakeLocation, addressResolved: true });
+      renderScreen();
+
+      await addTwoParticipants();
+      rejectGpsOnce();
+      await pressGps();
+      failMidpointOnce();
+      act(() => {
+        fireEvent.press(screen.getByTestId('create-continue-button'));
+      });
+
+      expect(await screen.findByTestId('create-gps-error')).toBeTruthy();
+      expect(screen.getByTestId('midpoint-error')).toBeTruthy();
+      expect(announceSpy).not.toHaveBeenCalled();
+      restorePlatform.restore();
     });
   });
 });

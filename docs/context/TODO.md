@@ -456,11 +456,15 @@ Détail : `docs/harness/INVENTAIRE.md` · échecs et arbitrages : `docs/harness/
 - [ ] **Libellés de catégorie au singulier** (P3) : un seul lieu s'annonce et s'affiche
       « Le Comptoir, Cafés », car `categories.*` est au pluriel (libellés des filtres). Des clés au
       singulier toucheraient POICard, POIDetailSheet et POIMapView.
-- [ ] **Notice GPS de `CreateSessionScreen` non annoncée (A11Y)** : la notice
-      `create-gps-notice` (`create:notices.gps_address_unresolved`) n'a ni
-      `announceForAccessibility` ni `accessibilityLiveRegion` : elle n'est annoncée ni sur iOS ni
-      sur Android. Celle de la jonction (`join-gps-notice`) l'est sur les deux. À aligner sur
-      `JoinSessionScreen`. Relevé sur `fix/jonction-invite-fin-de-session` (2026-11-26). (P3)
+- [x] ~~**Notice GPS de `CreateSessionScreen` non annoncée (A11Y)**~~ → ✅ **FAIT (2026-12-11,
+      `fix/a11y-notice-gps`)** : la notice `create-gps-notice`, l'erreur GPS `create-gps-error` et
+      l'erreur de midpoint `midpoint-error` sont annoncées par `announceForAccessibility` sur iOS
+      et portent `accessibilityLiveRegion="polite"` pour Android, comme sur `JoinSessionScreen`.
+      La même erreur rencontrée deux fois de suite est annoncée deux fois sur iOS ; sur Android,
+      l'erreur de midpoint, qui reste montée, n'est pas relue si son texte est identique (limite
+      acceptée, comme sur la jonction). Reste le test appareil, dont la relecture par TalkBack de
+      la notice et de l'erreur GPS, remontées à chaque appui. Relevé sur
+      `fix/jonction-invite-fin-de-session` (2026-11-26).
 - [x] ~~**DOC-004 inapplicable**~~ → **FAIT (2026-08-24)** : Docusaurus 3 dans `docs-site/` +
       TypeDoc à la racine. `npm run docs` (11 s) régénère l'API depuis les TSDoc puis construit le
       site, liens morts en erreur ; joué en 4ᵉ garde du pre-push. 96 tags `@module` obsolètes

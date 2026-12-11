@@ -1,14 +1,46 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-12-10 (bouton « Réessayer » sur l'erreur de recherche POI). Avant :
-> 2026-12-10, garde de la jonction : hors ligne et délai de 15 s.
+> Dernière mise à jour : 2026-12-11 (messages de l'écran de création annoncés au lecteur d'écran).
+> Avant : 2026-12-10, bouton « Réessayer » sur l'erreur de recherche POI.
+> Avant : 2026-12-10, garde de la jonction : hors ligne et délai de 15 s.
 > Avant : 2026-12-10, robustesse F5 : re-jonction d'un membre non indexé, fin de session sans midpoint.
 > Avant : 2026-12-10, intégration de `develop` dans `fix/a11y-003-hints`.
 > Avant : 2026-12-07, intégration de `fix/ios-sdk-27` dans `develop`, journal renuméroté J-076 et J-077 ;
 > pods iOS en frameworks statiques pour FirebaseAuth, J-078. Avant : 2026-12-04, finitions de docs
 > obsolètes. Avant : 2026-12-03, index `memberUids`, ADR-019 ; tests des règles RTDB sur
 > l'émulateur, ADR-018 ; correctif `publishLocation`, J-072.
+
+## Messages de l'écran de création annoncés (2026-12-11, branche `fix/a11y-notice-gps`)
+
+Reste P3 du TODO : sur `CreateSessionScreen`, la notice « adresse non résolue » n'était annoncée
+ni sur iOS ni sur Android, alors que celle de la jonction l'est. L'erreur GPS et l'erreur de
+midpoint du même écran avaient le même défaut et sont traitées dans le même lot.
+
+- **iOS** : VoiceOver ignore `accessibilityLiveRegion`. Un `useEffect` par message (notice GPS,
+  erreur GPS, erreur de midpoint) appelle `AccessibilityInfo.announceForAccessibility` quand
+  `Platform.OS === 'ios'`, sur le modèle de `JoinSessionScreen`. Les effets dépendent de l'objet
+  d'état et non du seul texte : les hooks posent un nouvel objet à chaque échec, si bien que la
+  même erreur rencontrée deux fois de suite est annoncée deux fois.
+- **Android** : le `Text` de chaque message porte `accessibilityLiveRegion="polite"`. L'erreur de
+  midpoint reste montée : une seconde erreur au texte identique n'est pas relue (limite acceptée,
+  comme sur la jonction). La notice et l'erreur GPS sont démontées puis remontées à chaque appui :
+  reste à vérifier sur appareil que TalkBack lit une live region qui apparaît déjà remplie (même
+  motif conditionnel que `MapScreen` et `ProfileScreen`).
+- **Limite connue** (revue du lot) : les effets dépendent aussi du texte traduit, si bien qu'un
+  changement de langue pendant qu'un message est affiché le fait relire, même depuis un autre
+  onglet. Comportement identique à `JoinSessionScreen`, accepté.
+- **Texte annoncé** : chaque message est calculé une fois et sert à l'affichage comme à l'annonce,
+  si bien que les deux ne peuvent pas diverger. Les testID (`create-gps-notice`,
+  `create-gps-error`, `midpoint-error`) sont inchangés. Les commentaires du fichier sont passés en
+  anglais.
+- **Tests** : `CreateSessionScreen.integration.test.tsx` (5 cas : notice annoncée avec le texte
+  affiché, rien si l'adresse est résolue, erreur GPS et erreur de midpoint annoncées deux fois sur
+  deux échecs, aucune annonce sur Android) ; `POIMapView.test.tsx` gagne le cas « erreur non
+  typée » relevé par la revue de `fix/poi-reessayer` (bouton « Réessayer » présent, message
+  générique).
+- **À vérifier sur appareil** (Cédric) : VoiceOver et TalkBack, « Utiliser ma position » en mode
+  avion (notice), puis avec la permission de localisation refusée (erreur GPS).
 
 ## Bouton « Réessayer » sur l'erreur POI (2026-12-10, branche `fix/poi-reessayer`)
 
@@ -1197,7 +1229,7 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 | ---------------------------------- | ---------------------------------------------------------------------- |
 | Fichiers code (`src/`, hors tests) | 124                                                                    |
 | Suites de tests                    | 98                                                                     |
-| Tests (cas) — `npm run check`      | 2018                                                                   |
+| Tests (cas) — `npm run check`      | 2024                                                                   |
 | Entités core                       | 9                                                                      |
 | Ports                              | 10 (+`IAnonymousAuthService`, 2026-11-30)                              |
 | Use cases                          | 9                                                                      |
