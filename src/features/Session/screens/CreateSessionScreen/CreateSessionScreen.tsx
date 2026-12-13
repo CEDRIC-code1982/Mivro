@@ -1,25 +1,21 @@
 /**
  * @file CreateSessionScreen.tsx
- * @description Écran F1 — Saisie des points de départ.
- *              F1 Screen — Starting points input.
+ * @description F1 screen — starting points input.
  *
- *              Orchestrateur uniquement : toute la logique est dans
- *              useCreateSessionFlow. Le screen ne fait que mapper
- *              les données sur les composants UI.
  *              Orchestrator only: all logic lives in useCreateSessionFlow.
  *              The screen only maps data to UI components.
  *
  * @module features/Session/screens/CreateSessionScreen/CreateSessionScreen
  */
 
-// [MODIFIED] Refactor complet — écran F1 fonctionnel + navigation F2
+// [MODIFIED] Full refactor — working F1 screen + F2 navigation
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs'; // [ADDED]
 import { useNavigation } from '@react-navigation/native'; // [ADDED]
 import { useTheme, type Theme } from '@theme';
 import { MapPin } from 'lucide-react-native';
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { AccessibilityInfo, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { Screen, Text } from '@components/atoms';
 import EmptyState from '@components/molecules/EmptyState';
 import ParticipantCard from '@components/molecules/ParticipantCard';
@@ -29,17 +25,16 @@ import { useMidpointCalculation } from '@features/Session/hooks/useMidpointCalcu
 import type { BottomTabsParamList } from '@navigations/types'; // [ADDED]
 
 /**
- * Écran de création de session (F1).
  * Session creation screen (F1).
  *
- * @returns Composant CreateSessionScreen / CreateSessionScreen component
+ * @returns CreateSessionScreen component
  */
 const CreateSessionScreen: React.FC = () => {
   const { t } = useTranslation('create');
   const theme = useTheme();
   const styles = buildStyles(theme);
 
-  // [ADDED] Hook d'orchestration — toute la logique métier
+  // [ADDED] Orchestration hook — all the business logic
   const {
     participants,
     participantsCount,
@@ -54,19 +49,52 @@ const CreateSessionScreen: React.FC = () => {
     removeParticipant,
   } = useCreateSessionFlow();
 
-  // [ADDED] Navigation + calcul midpoint
+  // [ADDED] Navigation + midpoint calculation
   const navigation = useNavigation<BottomTabNavigationProp<BottomTabsParamList>>();
   const { calculate: calculateMidpoint, error: midpointError } = useMidpointCalculation();
 
+  // [ADDED] Messages shown under the autocomplete and above the footer, computed once so that the
+  // text announced to VoiceOver is exactly the text displayed.
+  const gpsErrorMessage = gpsError == null ? null : t(`errors.${gpsError.code}`);
+  const gpsNoticeMessage = gpsNotice == null ? null : t(`notices.${gpsNotice.code}`);
+  const midpointErrorMessage =
+    midpointError == null
+      ? null
+      : midpointError.code === 'unknown'
+      ? t('midpointErrors.unknown', { message: midpointError.message })
+      : t(`midpointErrors.${midpointError.code}`);
+
+  // [FIXED] "Notice GPS de `CreateSessionScreen` non annoncée (A11Y)": VoiceOver ignores
+  // `accessibilityLiveRegion` (Android only), so each message is announced on iOS, like
+  // JoinSessionScreen and MapScreen do. The effects depend on the state object, not only on the
+  // text: the hooks set a new object on every failed attempt, so the same error met twice in a row
+  // is announced twice.
+  useEffect(() => {
+    if (gpsError != null && gpsErrorMessage !== null && Platform.OS === 'ios') {
+      AccessibilityInfo.announceForAccessibility(gpsErrorMessage);
+    }
+  }, [gpsError, gpsErrorMessage]);
+
+  useEffect(() => {
+    if (gpsNotice != null && gpsNoticeMessage !== null && Platform.OS === 'ios') {
+      AccessibilityInfo.announceForAccessibility(gpsNoticeMessage);
+    }
+  }, [gpsNotice, gpsNoticeMessage]);
+
+  useEffect(() => {
+    if (midpointError != null && midpointErrorMessage !== null && Platform.OS === 'ios') {
+      AccessibilityInfo.announceForAccessibility(midpointErrorMessage);
+    }
+  }, [midpointError, midpointErrorMessage]);
+
   /**
-   * Gère le clic sur "Continuer" — calcule le midpoint et navigue vers Map.
-   * Handles "Continue" press — calculates midpoint and navigates to Map.
+   * Handles the "Continue" press — calculates the midpoint and navigates to Map.
    */
   const handleContinue = useCallback(() => {
     const result = calculateMidpoint();
 
     if (result) {
-      // [ADDED] Navigation vers Map après calcul réussi
+      // [ADDED] Navigate to Map after a successful calculation
       navigation.navigate('Map');
       console.log(
         `[INFO][CreateSessionScreen][handleContinue][?][${new Date()
@@ -78,10 +106,9 @@ const CreateSessionScreen: React.FC = () => {
   }, [calculateMidpoint, navigation]);
 
   /**
-   * Rendu du compteur de participants.
    * Renders the participant counter.
    *
-   * @returns Le compteur de participants / The participant counter
+   * @returns The participant counter
    */
   const renderCounter = () => (
     <View style={styles.counterContainer} testID="create-counter">
@@ -95,38 +122,34 @@ const CreateSessionScreen: React.FC = () => {
   );
 
   /**
-   * Rendu de l'erreur GPS.
    * Renders the GPS error card.
    *
-   * @returns La carte d'erreur GPS, ou null si aucune / The GPS error card, or null
+   * @returns The GPS error card, or null
    */
   const renderGpsError = () => {
-    if (gpsError == null) return null;
-
-    const errorKey = gpsError.code === 'unknown' ? 'unknown' : gpsError.code;
+    if (gpsErrorMessage === null) return null;
 
     return (
       <View style={styles.errorCard} testID="create-gps-error">
-        <Text variant="small" color="error">
-          {t(`errors.${errorKey}`)}
+        <Text variant="small" color="error" accessibilityLiveRegion="polite">
+          {gpsErrorMessage}
         </Text>
       </View>
     );
   };
 
   /**
-   * Rendu de la notice GPS non-bloquante (information, pas erreur).
    * Renders the non-blocking GPS notice (informational, not an error).
    *
-   * @returns La notice GPS, ou null si aucune / The GPS notice, or null
+   * @returns The GPS notice, or null
    */
   const renderGpsNotice = () => {
-    if (gpsNotice == null) return null;
+    if (gpsNoticeMessage === null) return null;
 
     return (
       <View style={styles.noticeCard} testID="create-gps-notice">
-        <Text variant="small" color="secondary">
-          {t(`notices.${gpsNotice.code}`)}
+        <Text variant="small" color="secondary" accessibilityLiveRegion="polite">
+          {gpsNoticeMessage}
         </Text>
       </View>
     );
@@ -144,10 +167,10 @@ const CreateSessionScreen: React.FC = () => {
         </Text>
       </View>
 
-      {/* [ADDED] Compteur */}
+      {/* [ADDED] Counter */}
       {renderCounter()}
 
-      {/* [ADDED] Autocomplete (adresse + GPS) */}
+      {/* [ADDED] Autocomplete (address + GPS) */}
       <AddressAutocomplete
         onSelectResult={addByGeocode}
         onUseGps={addByGps}
@@ -156,13 +179,13 @@ const CreateSessionScreen: React.FC = () => {
         testID="create-autocomplete"
       />
 
-      {/* [ADDED] Erreur GPS */}
+      {/* [ADDED] GPS error */}
       {renderGpsError()}
 
-      {/* [FIXED P1] Notice GPS non-bloquante (adresse non résolue hors ligne) */}
+      {/* [FIXED P1] Non-blocking GPS notice (address not resolved offline) */}
       {renderGpsNotice()}
 
-      {/* [FIXED P0-4] Liste des participants — View+map au lieu de FlatList */}
+      {/* [FIXED P0-4] Participant list — View+map instead of FlatList */}
       <View style={styles.listSection}>
         {participantsCount === 0 ? (
           <EmptyState
@@ -188,18 +211,16 @@ const CreateSessionScreen: React.FC = () => {
         )}
       </View>
 
-      {/* [ADDED] Erreur midpoint si calcul échoue */}
-      {midpointError != null && (
+      {/* [ADDED] Midpoint error when the calculation fails */}
+      {midpointErrorMessage !== null && (
         <View style={styles.errorCard} testID="midpoint-error">
-          <Text variant="small" color="error">
-            {midpointError.code === 'unknown'
-              ? t('midpointErrors.unknown', { message: midpointError.message })
-              : t(`midpointErrors.${midpointError.code}`)}
+          <Text variant="small" color="error" accessibilityLiveRegion="polite">
+            {midpointErrorMessage}
           </Text>
         </View>
       )}
 
-      {/* [ADDED] Footer — Bouton Continuer */}
+      {/* [ADDED] Footer — Continue button */}
       <View style={styles.footer}>
         {!canContinue && (
           <Text variant="small" color="tertiary" align="center">
@@ -245,7 +266,7 @@ const buildStyles = (theme: Theme) =>
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
-      // [FIXED P1] Autorise le passage à la ligne en Dynamic Type 200% (A11Y-004)
+      // [FIXED P1] Allows wrapping at 200% Dynamic Type (A11Y-004)
       flexWrap: 'wrap',
       columnGap: theme.spacing.md,
       rowGap: theme.spacing.xxs,
@@ -265,7 +286,7 @@ const buildStyles = (theme: Theme) =>
       borderWidth: 1,
       borderColor: theme.color.border.error,
     },
-    // [FIXED P1] Notice non-bloquante — style info neutre (pas erreur)
+    // [FIXED P1] Non-blocking notice — neutral info style (not an error)
     noticeCard: {
       marginTop: theme.spacing.sm,
       padding: theme.spacing.md,

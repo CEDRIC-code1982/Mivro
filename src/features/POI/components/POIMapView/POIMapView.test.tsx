@@ -238,6 +238,18 @@ describe('POIMapView', () => {
       expect(onRetry).toHaveBeenCalledTimes(1);
     });
 
+    it('offers "Retry" for an untyped error, shown with the unknown-error message', () => {
+      const onRetry = jest.fn();
+      const { getByRole, getByTestId } = render(
+        <POIMapView {...defaultProps} error={new Error('raw')} onRetry={onRetry} testID="map" />,
+      );
+
+      expect(getByTestId('map-status-error').props.accessibilityLabel).not.toContain('raw');
+      fireEvent.press(getByRole('button', { name: 'errors.retry' }));
+
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps the retry button out of the announced status group', () => {
       const { getByTestId } = render(
         <POIMapView
