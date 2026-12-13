@@ -19,7 +19,9 @@ jest.mock('react-i18next', () => ({
     t: (key: string) => {
       const translations: Record<string, string> = {
         'categories.restaurant': 'Restaurants',
+        'categoryName.restaurant': 'Restaurant',
         'categories.cafe': 'Cafés',
+        'categoryName.cafe': 'Café',
         'detail.actions.navigate': 'Y aller',
       };
       return translations[key] ?? key;
@@ -71,7 +73,7 @@ describe('POICard', () => {
   it('renders category label', () => {
     const { getByText } = render(<POICard {...defaultProps} />);
 
-    expect(getByText(/Restaurants/)).toBeTruthy();
+    expect(getByText(/^Restaurant · /)).toBeTruthy();
   });
 
   it('calls onPress when tapped', () => {
@@ -89,7 +91,7 @@ describe('POICard', () => {
     const { getByTestId } = render(<POICard {...defaultProps} testID="poi-card" />);
 
     expect(getByTestId('poi-card').props.accessibilityLabel).toBe(
-      'Le Petit Bistro, Restaurants, 1.2 km',
+      'Le Petit Bistro, Restaurant, 1.2 km',
     );
   });
 
@@ -104,6 +106,6 @@ describe('POICard', () => {
     const { getByText } = render(<POICard {...defaultProps} poi={cafePoi} />);
 
     expect(getByText('Starbucks')).toBeTruthy();
-    expect(getByText(/Cafés/)).toBeTruthy();
+    expect(getByText(/^Café · /)).toBeTruthy();
   });
 });

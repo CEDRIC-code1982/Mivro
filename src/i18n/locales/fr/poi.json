@@ -31,6 +31,17 @@
     "hotel": "Hôtels",
     "toggleHint": "Affiche ou masque les lieux de cette catégorie"
   },
+  "categoryName": {
+    "restaurant": "Restaurant",
+    "cafe": "Café",
+    "bar": "Bar",
+    "park": "Parc",
+    "cinema": "Cinéma",
+    "museum": "Musée",
+    "shop": "Boutique",
+    "sport": "Salle de sport",
+    "hotel": "Hôtel"
+  },
   "list": {
     "loading": "Recherche des lieux...",
     "empty": {

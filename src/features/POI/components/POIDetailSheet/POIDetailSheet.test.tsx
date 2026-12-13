@@ -20,7 +20,9 @@ jest.mock('react-i18next', () => ({
     t: (key: string, params?: Record<string, string>) => {
       const translations: Record<string, string> = {
         'categories.restaurant': 'Restaurants',
+        'categoryName.restaurant': 'Restaurant',
         'categories.cafe': 'Cafés',
+        'categoryName.cafe': 'Café',
         'detail.distance': `${params?.distance ?? ''} du midpoint`,
         'detail.address': `Adresse : ${params?.address ?? ''}`,
         'detail.actions.navigate': 'Y aller',
@@ -111,7 +113,7 @@ describe('POIDetailSheet', () => {
   it('renders category label', () => {
     const { getByText } = render(<POIDetailSheet {...defaultProps} testID="detail" />);
 
-    expect(getByText('Restaurants')).toBeTruthy();
+    expect(getByText('Restaurant')).toBeTruthy();
   });
 
   it('renders coordinates', () => {

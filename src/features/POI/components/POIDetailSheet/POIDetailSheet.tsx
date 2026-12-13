@@ -1,8 +1,6 @@
 /**
  * @file POIDetailSheet.tsx
- * @description Molecule POIDetailSheet — bottom sheet de détail d'un POI
- *              avec actions "Y aller" et "Fermer".
- *              POIDetailSheet molecule — POI detail bottom sheet
+ * @description POIDetailSheet molecule — POI detail bottom sheet
  *              with "Navigate" and "Close" actions.
  *
  * @example
@@ -17,7 +15,7 @@
  * @module features/POI/components/POIDetailSheet/POIDetailSheet
  */
 
-// [ADDED] Molecule POIDetailSheet — détail POI en bottom sheet
+// [ADDED] POIDetailSheet molecule — POI detail in a bottom sheet
 
 import BottomSheet, { BottomSheetView } from '@gorhom/bottom-sheet';
 import { useTheme, type Theme } from '@theme';
@@ -31,33 +29,31 @@ import { getCategoryIcon } from '@features/POI/utils/poiIcons';
 import { getDistanceLabel } from '@services/utils/format/distance';
 
 /**
- * Props du composant POIDetailSheet.
  * POIDetailSheet component props.
  *
- * @param poi — POI à afficher (null = fermé) / POI to display (null = closed)
- * @param distanceMeters — Distance au midpoint en mètres / Distance to midpoint in meters
- * @param onClose — Callback de fermeture / Close callback
- * @param testID — Identifiant de test / Test identifier
+ * @param poi — POI to display (null = closed)
+ * @param distanceMeters — Distance to the midpoint, in meters
+ * @param onClose — Close callback
+ * @param testID — Test identifier
  */
 export interface POIDetailSheetProps {
-  /** POI à afficher (null = fermé) / POI to display (null = closed) */
+  /** POI to display (null = closed) */
   readonly poi: PointOfInterest | null;
-  /** Distance au midpoint en mètres / Distance to midpoint in meters */
+  /** Distance to the midpoint, in meters */
   readonly distanceMeters: number;
-  /** Callback de fermeture / Close callback */
+  /** Close callback */
   readonly onClose: () => void;
-  /** Identifiant de test / Test identifier */
+  /** Test identifier */
   readonly testID?: string;
 }
 
-/** Taille de l'icône catégorie large / Large category icon size */
+/** Large category icon size */
 const LARGE_ICON_SIZE = 32;
 
 /**
- * Ouvre l'application de navigation native vers les coordonnées du POI.
  * Opens the native navigation app to the POI coordinates.
  *
- * @param poi — POI cible / Target POI
+ * @param poi — Target POI
  */
 const openNativeNavigation = async (poi: PointOfInterest): Promise<void> => {
   const { latitude, longitude } = poi.coordinates;
@@ -78,7 +74,7 @@ const openNativeNavigation = async (poi: PointOfInterest): Promise<void> => {
       await Linking.openURL(fallbackUrl);
     }
   } catch {
-    // Fallback Google Maps web si erreur d'ouverture
+    // Fall back to Google Maps on the web if opening fails
     await Linking.openURL(fallbackUrl);
   }
 
@@ -89,14 +85,12 @@ const openNativeNavigation = async (poi: PointOfInterest): Promise<void> => {
 };
 
 /**
- * Molecule POIDetailSheet du Design System Mivro.
  * Mivro Design System POIDetailSheet molecule.
  *
- * Bottom sheet avec détails du POI et actions de navigation.
  * Bottom sheet with POI details and navigation actions.
  *
  * @param props — {@link POIDetailSheetProps}
- * @returns Composant POIDetailSheet / POIDetailSheet component
+ * @returns POIDetailSheet component
  */
 const POIDetailSheet: React.FC<POIDetailSheetProps> = ({
   poi,
@@ -110,7 +104,6 @@ const POIDetailSheet: React.FC<POIDetailSheetProps> = ({
   const sheetRef = useRef<BottomSheet>(null);
   const snapPoints = useMemo(() => ['40%', '80%'], []);
 
-  // Ouvrir/fermer le sheet selon la présence d'un POI
   // Open/close sheet based on POI presence
   useEffect(() => {
     if (poi != null) {
@@ -137,11 +130,12 @@ const POIDetailSheet: React.FC<POIDetailSheetProps> = ({
     }
   }, [poi]);
 
-  // Rendu même si poi est null (le sheet est simplement fermé)
   // Render even when poi is null (sheet is just closed)
   const Icon = poi != null ? getCategoryIcon(poi.category) : null;
   const distanceLabel = getDistanceLabel(distanceMeters);
-  const categoryLabel = poi != null ? t(`categories.${poi.category}`) : '';
+  // [FIXED] "Libellés de catégorie au singulier": the header names one place, so it uses the
+  // singular "Restaurant", not the plural filter label "Restaurants".
+  const categoryLabel = poi != null ? t(`categoryName.${poi.category}`) : '';
 
   return (
     <View testID={testID}>
@@ -157,7 +151,7 @@ const POIDetailSheet: React.FC<POIDetailSheetProps> = ({
         <BottomSheetView style={styles.content}>
           {poi != null && (
             <>
-              {/* [ADDED] Header : icône + nom + catégorie */}
+              {/* [ADDED] Header: icon + name + category */}
               <View style={styles.header} testID={testID ? `${testID}-header` : undefined}>
                 {Icon != null && (
                   <Icon size={LARGE_ICON_SIZE} color={theme.color.text.brand} strokeWidth={1.5} />
@@ -172,7 +166,7 @@ const POIDetailSheet: React.FC<POIDetailSheetProps> = ({
                 </View>
               </View>
 
-              {/* [ADDED] Infos : distance, adresse, coordonnées */}
+              {/* [ADDED] Info: distance, address, coordinates */}
               <View style={styles.infoSection}>
                 <Text variant="body" color="secondary">
                   {t('detail.distance', { distance: distanceLabel })}
@@ -187,7 +181,7 @@ const POIDetailSheet: React.FC<POIDetailSheetProps> = ({
                 </Text>
               </View>
 
-              {/* [ADDED] Actions : Y aller + Fermer */}
+              {/* [ADDED] Actions: Navigate + Close */}
               <View style={styles.actionsSection}>
                 <Pressable
                   onPress={handleNavigate}

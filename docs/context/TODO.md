@@ -453,9 +453,11 @@ Détail : `docs/harness/INVENTAIRE.md` · échecs et arbitrages : `docs/harness/
     virgule, il n'y a aucun mot à traduire ;
   - `POIScreen` : le bouton retour de l'en-tête a ses clés `poi:header.back` / `header.backHint` ;
   - EN : `addressHint`, `useGpsHint` et `profile:avatarPicker.selectHint` passés à la 3ᵉ personne.
-- [ ] **Libellés de catégorie au singulier** (P3) : un seul lieu s'annonce et s'affiche
-      « Le Comptoir, Cafés », car `categories.*` est au pluriel (libellés des filtres). Des clés au
-      singulier toucheraient POICard, POIDetailSheet et POIMapView.
+- [x] ~~**Libellés de catégorie au singulier** (P3)~~ → ✅ **FAIT (2026-12-14,
+      `fix/categorie-singulier`)** : nouvelles clés `poi:categoryName.*` (FR + EN) pour un lieu,
+      utilisées par POICard, l'en-tête de POIDetailSheet et les marqueurs de POIMapView ; les
+      filtres gardent `categories.*` au pluriel. Capteur `locales.poiCategories.test.ts`. Reste la
+      vérification sur appareil (Cédric).
 - [x] ~~**Notice GPS de `CreateSessionScreen` non annoncée (A11Y)**~~ → ✅ **FAIT (2026-12-11,
       `fix/a11y-notice-gps`)** : la notice `create-gps-notice`, l'erreur GPS `create-gps-error` et
       l'erreur de midpoint `midpoint-error` sont annoncées par `announceForAccessibility` sur iOS

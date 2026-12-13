@@ -1,8 +1,6 @@
 /**
  * @file POICard.tsx
- * @description Molecule POICard — carte de lieu d'intérêt avec icône catégorie,
- *              nom, distance et chevron d'action.
- *              POICard molecule — point of interest card with category icon,
+ * @description POICard molecule — point of interest card with category icon,
  *              name, distance and action chevron.
  *
  * @example
@@ -17,7 +15,7 @@
  * @module features/POI/components/POICard/POICard
  */
 
-// [ADDED] Molecule POICard — carte POI
+// [ADDED] POICard molecule — POI card
 
 import { useTheme, type Theme } from '@theme';
 import { ChevronRight } from 'lucide-react-native';
@@ -30,40 +28,38 @@ import { getCategoryIcon } from '@features/POI/utils/poiIcons';
 import { getDistanceLabel } from '@services/utils/format/distance';
 
 /**
- * Props du composant POICard.
  * POICard component props.
  *
- * @param poi — Point d'intérêt à afficher / Point of interest to display
- * @param distanceMeters — Distance au midpoint en mètres / Distance to midpoint in meters
- * @param onPress — Callback au tap / Tap callback
- * @param testID — Identifiant de test / Test identifier
+ * @param poi — Point of interest to display
+ * @param distanceMeters — Distance to the midpoint, in meters
+ * @param onPress — Tap callback
+ * @param testID — Test identifier
  */
 export interface POICardProps {
-  /** Point d'intérêt à afficher / Point of interest to display */
+  /** Point of interest to display */
   readonly poi: PointOfInterest;
-  /** Distance au midpoint en mètres / Distance to midpoint in meters */
+  /** Distance to the midpoint, in meters */
   readonly distanceMeters: number;
-  /** Callback au tap / Tap callback */
+  /** Tap callback */
   readonly onPress: () => void;
-  /** Identifiant de test / Test identifier */
+  /** Test identifier */
   readonly testID?: string;
 }
 
-/** Taille du cercle icône / Icon circle size */
+/** Icon circle size */
 const ICON_CIRCLE_SIZE = 40;
-/** Taille de l'icône catégorie / Category icon size */
+/** Category icon size */
 const CATEGORY_ICON_SIZE = 24;
-/** Taille du chevron / Chevron size */
+/** Chevron size */
 const CHEVRON_SIZE = 20;
 
 /**
- * Molecule POICard du Design System Mivro.
  * Mivro Design System POICard molecule.
  *
- * Layout horizontal : [Icon catégorie] [Nom + catégorie + distance] [Chevron]
+ * Horizontal layout: [category icon] [name + category + distance] [chevron]
  *
  * @param props — {@link POICardProps}
- * @returns Composant POICard / POICard component
+ * @returns POICard component
  */
 const POICard: React.FC<POICardProps> = ({ poi, distanceMeters, onPress, testID }) => {
   const { t } = useTranslation('poi');
@@ -72,7 +68,9 @@ const POICard: React.FC<POICardProps> = ({ poi, distanceMeters, onPress, testID 
 
   const Icon = getCategoryIcon(poi.category);
   const distanceLabel = getDistanceLabel(distanceMeters);
-  const categoryLabel = t(`categories.${poi.category}`);
+  // [FIXED] "Libellés de catégorie au singulier": a single place reads "Restaurant", not the
+  // plural filter label "Restaurants" (categories.* stays for the filter chips).
+  const categoryLabel = t(`categoryName.${poi.category}`);
 
   const a11yLabel = `${poi.name}, ${categoryLabel}, ${distanceLabel}`;
 
@@ -85,12 +83,12 @@ const POICard: React.FC<POICardProps> = ({ poi, distanceMeters, onPress, testID 
       accessibilityHint={t('detail.actions.navigate')}
       testID={testID}
     >
-      {/* [ADDED] Icône catégorie dans cercle */}
+      {/* [ADDED] Category icon in a circle */}
       <View style={styles.iconCircle}>
         <Icon size={CATEGORY_ICON_SIZE} color={theme.color.text.brand} strokeWidth={1.5} />
       </View>
 
-      {/* [ADDED] Texte : nom + catégorie + distance */}
+      {/* [ADDED] Text: name + category + distance */}
       <View style={styles.textContainer}>
         <Text variant="body" weight="semibold" numberOfLines={1}>
           {poi.name}
@@ -100,7 +98,7 @@ const POICard: React.FC<POICardProps> = ({ poi, distanceMeters, onPress, testID 
         </Text>
       </View>
 
-      {/* [ADDED] Chevron d'action */}
+      {/* [ADDED] Action chevron */}
       <ChevronRight size={CHEVRON_SIZE} color={theme.color.text.tertiary} strokeWidth={2} />
     </Pressable>
   );
