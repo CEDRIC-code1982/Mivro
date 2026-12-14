@@ -22,6 +22,7 @@ jest.mock('react-i18next', () => ({
       const translations: Record<string, string> = {
         'mapView.midpointMarker': 'Point de rencontre',
         'categories.restaurant': 'Restaurants',
+        'categoryName.restaurant': 'Restaurant',
       };
       return translations[key] ?? key;
     },
@@ -144,7 +145,7 @@ describe('POIMapView', () => {
     const { getByTestId } = render(<POIMapView {...defaultProps} testID="map" />);
 
     const marker = getByTestId('map-poi-node/1');
-    expect(marker.props.accessibilityLabel).toBe('Bistro A, Restaurants');
+    expect(marker.props.accessibilityLabel).toBe('Bistro A, Restaurant');
   });
 
   it('renders with empty POIs list', () => {

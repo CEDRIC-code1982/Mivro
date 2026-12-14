@@ -31,6 +31,17 @@
     "hotel": "Hotels",
     "toggleHint": "Shows or hides places in this category"
   },
+  "categoryName": {
+    "restaurant": "Restaurant",
+    "cafe": "Café",
+    "bar": "Bar",
+    "park": "Park",
+    "cinema": "Cinema",
+    "museum": "Museum",
+    "shop": "Shop",
+    "sport": "Sports center",
+    "hotel": "Hotel"
+  },
   "list": {
     "loading": "Searching for places...",
     "empty": {

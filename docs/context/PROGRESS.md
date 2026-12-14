@@ -1,7 +1,8 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-12-11 (messages de l'écran de création annoncés au lecteur d'écran).
+> Dernière mise à jour : 2026-12-14 (libellé de catégorie au singulier pour un lieu).
+> Avant : 2026-12-11, messages de l'écran de création annoncés au lecteur d'écran.
 > Avant : 2026-12-10, bouton « Réessayer » sur l'erreur de recherche POI.
 > Avant : 2026-12-10, garde de la jonction : hors ligne et délai de 15 s.
 > Avant : 2026-12-10, robustesse F5 : re-jonction d'un membre non indexé, fin de session sans midpoint.
@@ -10,6 +11,24 @@
 > pods iOS en frameworks statiques pour FirebaseAuth, J-078. Avant : 2026-12-04, finitions de docs
 > obsolètes. Avant : 2026-12-03, index `memberUids`, ADR-019 ; tests des règles RTDB sur
 > l'émulateur, ADR-018 ; correctif `publishLocation`, J-072.
+
+## Libellé de catégorie au singulier (2026-12-14, branche `fix/categorie-singulier`)
+
+Reste P3 du TODO : un seul lieu s'affichait et s'annonçait « Le Comptoir, Cafés », car les
+composants réutilisaient `poi:categories.*`, les libellés au pluriel des filtres.
+
+- **Clés** : nouveau bloc `poi:categoryName.<catégorie>` en FR et en EN, une clé par valeur de
+  `POICategorySchema` (« Restaurant », « Café », « Parc »… ; `sport` devient « Salle de sport » /
+  « Sports center », puisqu'il couvre `leisure=fitness_centre` et `leisure=sports_centre`).
+- **Composants** : `POICard` (texte et libellé d'accessibilité), l'en-tête de `POIDetailSheet` et
+  le libellé d'accessibilité des marqueurs de `POIMapView` passent sur `categoryName.*`. Les
+  filtres de `POIScreenHeader` gardent `categories.*` au pluriel. Les commentaires de `POICard.tsx`
+  et `POIDetailSheet.tsx` sont passés en anglais.
+- **Tests** : nouveau capteur `src/i18n/locales.poiCategories.test.ts` (36 cas : `categoryName.*`
+  et `categories.*` présents et non vides pour chaque catégorie, dans les deux langues), car
+  `locales.keys.test.ts` ne voit pas les clés construites à l'exécution. Les tests de `POICard`,
+  `POIDetailSheet` et `POIMapView` attendent le singulier.
+- **Reste à Cédric** : vérification sur appareil (liste, fiche, marqueur avec VoiceOver).
 
 ## Messages de l'écran de création annoncés (2026-12-11, branche `fix/a11y-notice-gps`)
 
@@ -1223,13 +1242,13 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 
 ---
 
-## Métriques actuelles (mesurées le 2026-12-10 pour les tests, le 2026-09-26 pour le reste)
+## Métriques actuelles (mesurées le 2026-12-14 pour les tests, le 2026-09-26 pour le reste)
 
 | Métrique                           | Valeur                                                                 |
 | ---------------------------------- | ---------------------------------------------------------------------- |
 | Fichiers code (`src/`, hors tests) | 124                                                                    |
-| Suites de tests                    | 98                                                                     |
-| Tests (cas) — `npm run check`      | 2024                                                                   |
+| Suites de tests                    | 99                                                                     |
+| Tests (cas) — `npm run check`      | 2060                                                                   |
 | Entités core                       | 9                                                                      |
 | Ports                              | 10 (+`IAnonymousAuthService`, 2026-11-30)                              |
 | Use cases                          | 9                                                                      |

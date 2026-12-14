@@ -32,7 +32,9 @@ jest.mock('react-i18next', () => ({
         'errors.retry': 'Réessayer',
         'errors.retryHint': 'Relance la recherche des lieux',
         'categories.restaurant': 'Restaurants',
+        'categoryName.restaurant': 'Restaurant',
         'categories.cafe': 'Cafés',
+        'categoryName.cafe': 'Café',
         'detail.actions.navigate': 'Y aller',
       };
       return translations[key] ?? key;
