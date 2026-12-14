@@ -96,6 +96,34 @@ const CONNECTED_INFO_PATH = '.info/connected';
 export const DELETE_SESSION_TIMEOUT_MS = 15_000;
 
 /**
+ * [ADDED] How an expected `network` failure is reported: a breadcrumb only (context for the next
+ * real event), or an event lowered to the `warning` level.
+ */
+type ExpectedFailureReporting = 'breadcrumb' | 'warning';
+
+/**
+ * [FIXED] "Échecs `network` attendus envoyés à Sentry (F5, bruit)": a `network` failure that this
+ * adapter fabricates itself (offline refusal, deletion timeout) is an expected outcome, not a
+ * defect. It used to be reported as an `error` event, like a real Firebase failure. This private
+ * subclass carries how it must be reported instead; {@link FirebaseSessionShareService.report}
+ * reads it. Not exported: the port and its callers still only see a `SessionShareError` with the
+ * `network` code (same `name`, same `instanceof`).
+ *
+ * The raw Firebase errors that `mapError` classifies as `network` are NOT built with it: offline,
+ * RTDB does not reject (reads stay pending, writes are queued), so such an error is abnormal and
+ * keeps its `error` event.
+ */
+class ExpectedNetworkError extends SessionShareError {
+  /**
+   * @param message - Error message (no personal data)
+   * @param reporting - How the failure is reported to the crash reporter
+   */
+  constructor(message: string, public readonly reporting: ExpectedFailureReporting) {
+    super(message, 'network');
+  }
+}
+
+/**
  * Firebase implementation of the ISessionShareService port.
  *
  * @param authService - [ADDED] Anonymous identity, awaited before every database access
@@ -111,6 +139,14 @@ export class FirebaseSessionShareService implements ISessionShareService {
     private readonly authService: IAnonymousAuthService,
     private readonly crashReporter?: ICrashReporter,
   ) {}
+
+  /**
+   * [FIXED] "Échecs `network` attendus envoyés à Sentry (F5, bruit)": errors already reported.
+   * `mapError` returns a `SessionShareError` unchanged, so an error reported where it is built
+   * (e.g. `invalid_data` in `parseSession`) used to be reported a second time by the caller's
+   * catch (`fetchSharedSession`). Weak references: nothing is retained once the error is dropped.
+   */
+  private readonly reported = new WeakSet<SessionShareError>();
 
   /**
    * Publishes the current session (meta + members) to Firebase.
@@ -435,7 +471,9 @@ export class FirebaseSessionShareService implements ISessionShareService {
    */
   async ensureConnected(): Promise<void> {
     try {
-      await this.assertConnected(this.db(), 'Offline, join not attempted');
+      // [FIXED] "Échecs `network` attendus envoyés à Sentry (F5, bruit)": the offline refusal is
+      // still reported (a join refused offline is worth seeing), lowered to `warning`.
+      await this.assertConnected(this.db(), 'Offline, join not attempted', 'warning');
     } catch (error: unknown) {
       const mapped = this.mapError(error, 'ensureConnected');
       this.report(mapped);
@@ -463,11 +501,15 @@ export class FirebaseSessionShareService implements ISessionShareService {
       await this.authService.ensureSignedIn();
       const db = this.db();
       // [MODIFIED] Same connection check as `ensureConnected` (shared helper).
-      await this.assertConnected(db, 'Offline, shared session not deleted');
+      // [FIXED] "Échecs `network` attendus envoyés à Sentry (F5, bruit)": ending a session offline
+      // is an ordinary outcome, left as a breadcrumb only (no event).
+      await this.assertConnected(db, 'Offline, shared session not deleted', 'breadcrumb');
 
       const timeout = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
-          reject(new SessionShareError('Shared session deletion timed out', 'network'));
+          // [FIXED] "Échecs `network` attendus envoyés à Sentry (F5, bruit)": still reported (a
+          // server that does not answer within the delay is worth seeing), lowered to `warning`.
+          reject(new ExpectedNetworkError('Shared session deletion timed out', 'warning'));
         }, DELETE_SESSION_TIMEOUT_MS);
       });
       await Promise.race([remove(ref(db, this.sessionPath(sessionId))), timeout]);
@@ -575,15 +617,17 @@ export class FirebaseSessionShareService implements ISessionShareService {
    *
    * @param db - Database instance
    * @param offlineMessage - Message of the `network` error thrown when offline (no personal data)
+   * @param offlineReporting - [ADDED] How the offline refusal is reported (expected failure)
    * @throws {SessionShareError} `network` when offline; the raw Firebase error if the read fails
    */
   private async assertConnected(
     db: ReturnType<typeof getDatabase>,
     offlineMessage: string,
+    offlineReporting: ExpectedFailureReporting,
   ): Promise<void> {
     const connected = await get(ref(db, CONNECTED_INFO_PATH));
     if (connected.val() !== true) {
-      throw new SessionShareError(offlineMessage, 'network');
+      throw new ExpectedNetworkError(offlineMessage, offlineReporting);
     }
   }
 
@@ -673,15 +717,30 @@ export class FirebaseSessionShareService implements ISessionShareService {
    * [ADDED] Anonymous Auth: `auth_unavailable` is not reported again, the identity adapter has
    * already reported the sign-in failure.
    *
+   * [FIXED] "Échecs `network` attendus envoyés à Sentry (F5, bruit)": an error is reported once
+   * (see {@link reported}), and an {@link ExpectedNetworkError} is reported as it asks: a
+   * breadcrumb, or an event at the `warning` level. Every other error keeps its `error` event.
+   *
    * @param error - Typed error to report
    */
   private report(error: SessionShareError): void {
-    if (error.code === 'auth_unavailable') {
+    if (error.code === 'auth_unavailable' || this.reported.has(error)) {
+      return;
+    }
+    this.reported.add(error);
+    if (error instanceof ExpectedNetworkError && error.reporting === 'breadcrumb') {
+      this.crashReporter?.addBreadcrumb({
+        message: error.message,
+        category: 'share',
+        level: 'info',
+        data: { code: error.code },
+      });
       return;
     }
     this.crashReporter?.captureException(error, {
       tags: { feature: 'share' },
       extra: { code: error.code },
+      ...(error instanceof ExpectedNetworkError ? { level: 'warning' as const } : {}),
     });
   }
 

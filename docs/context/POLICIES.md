@@ -71,6 +71,13 @@ Règles :
 - Port `ICrashReporter` → `SentryCrashReporter`
 - `beforeSend` : scrubber les coordonnées GPS, emails, tokens
 - Source maps uploadées en CI sur build release
+- Échec attendu ≠ défaut (2026-12-14) : un échec que l'adapter fabrique lui-même pour un cas
+  prévu (refus hors ligne, délai dépassé) ne part pas en événement `error`. Breadcrumb seul quand
+  le cas est ordinaire (fin de session hors ligne), événement `warning` quand il reste utile de le
+  compter (jonction refusée hors ligne, serveur muet au-delà du délai). Une erreur brute venue du
+  SDK ou du réseau garde son événement `error`. Une même erreur n'est reportée qu'une fois.
+  Appliqué au partage de session (`FirebaseSessionShareService`) ; Overpass et Nominatim restent
+  à aligner (TODO P4).
 
 ### PostHog auto-hébergé — Analytics produit
 
