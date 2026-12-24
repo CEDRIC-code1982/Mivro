@@ -94,6 +94,7 @@
 | J-077 | Lien `mivro://` à froid perdu : délai de 150 ms de React Navigation    | RÉSOLU  |
 | J-078 | Build iOS cassé par FirebaseAuth : pods Firebase en bibliothèques      | RÉSOLU  |
 | J-079 | Hint posé sur un enfant de bouton, que le lecteur d'écran ne lit pas   | OUVERT  |
+| J-080 | Test instable : `result.current` lu juste après l'attente d'un mock    | OUVERT  |
 
 ---
 
@@ -3656,3 +3657,36 @@ le libellé.
 `error` : interdire `accessibilityLabel` et `accessibilityHint` sur un descendant d'un
 `Pressable` / `Touchable*` qui porte déjà `accessibilityRole` et `accessibilityLabel` (ou
 `accessible`), puisque ce descendant n'est jamais lu.
+
+## J-080 — Test instable : `result.current` lu juste après l'attente d'un mock
+
+**Date** : 2026-12-24 · **Statut** : OUVERT — défaut corrigé sur `test/stabiliser-usebiometriclock`,
+règle à arbitrer par Cédric
+
+**Observé.** Le 2026-12-14, pendant la revue de `fix/sentry-bruit-hors-ligne`, le premier
+`check.sh --stage check` du reviewer est sorti rouge sur `useBiometricLock.test.tsx:710`
+(`expect(result.current.isLocked).toBe(false)`, reçu `true`), un fichier que le diff ne touchait
+pas. Le test passait seul 3 fois sur 3, et le run complet relancé était vert.
+
+**Cause.** Le test attendait l'appel d'un mock
+(`waitFor(() => expect(mockSetBiometricEnabled).toHaveBeenCalledWith(false))`), puis lisait
+`result.current.isLocked` sans attendre. Or le hook appelle `setBiometricEnabled(false)` **avant**
+`setIsLocked(false)`, et `renderHook` ne met `result.current` à jour que dans un effet, une fois le
+rendu validé. Mesuré : `isLocked` vaut encore `true` au tour de boucle d'événements qui suit
+l'appel, et `false` au suivant. Si la charge fait tomber le réveil de `waitFor` dans cet
+intervalle, l'assertion échoue. Le test « auto-disables when enabled but supportedType resolves to
+null » avait le même défaut, sans avoir encore échoué.
+
+**Preuve.** 24 passages en parallèle n'ont rien reproduit. Un test jetable qui bloque le fil 70 ms
+dans le mock, pour que le réveil de `waitFor` soit en retard, fait échouer les deux anciennes formes
+19 fois sur 20 ; la forme corrigée passe 10 fois sur 10.
+
+**Correctif.** Les deux tests attendent `result.current.isLocked`, puis vérifient les appels des
+mocks. Le hook n'est pas modifié. Si `setIsLocked(false)` est retiré de `detect`, ces deux tests
+échouent. Les 10 autres fichiers de test qui utilisent `waitFor` ou `findBy` ont été relus : aucun
+n'a ce défaut.
+
+**Règle proposée.** Capteur ESLint sur les fichiers de test : signaler une assertion sur
+`result.current` placée juste après un `waitFor` dont le corps ne lit pas `result.current`. D'ici
+là, la règle est de méthode : on attend l'état qu'on vérifie, pas l'appel qui le précède. Comme pour
+J-060, un rouge du capteur `tests` qui disparaît au relancement est une entrée de ce journal.
