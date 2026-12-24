@@ -115,12 +115,18 @@ describe('useBiometricLock', () => {
     });
 
     it('falls back to null when detection rejects', async () => {
-      mockGetSupportedType.mockRejectedValueOnce(new Error('boom'));
+      // null is also the initial value, so it proves nothing by itself. With the
+      // lock enabled, falling back to null has a visible effect: the auto-disable.
+      mockBiometricEnabled = true;
+      // Persistently rejected (the flag turns false → the effect may run again).
+      mockGetSupportedType.mockRejectedValue(new Error('boom'));
       const { result } = renderHook(() => useBiometricLock());
+      expect(result.current.isLocked).toBe(true);
 
       await waitFor(() => {
-        expect(mockGetSupportedType).toHaveBeenCalled();
+        expect(result.current.isLocked).toBe(false);
       });
+      expect(mockSetBiometricEnabled).toHaveBeenCalledWith(false);
       expect(result.current.supportedType).toBeNull();
     });
   });
@@ -692,9 +698,16 @@ describe('useBiometricLock', () => {
       mockGetSupportedType.mockResolvedValueOnce(null);
       const { result } = renderHook(() => useBiometricLock());
 
-      await waitFor(() => {
-        expect(result.current.supportedType).toBeNull();
+      // Nothing visible changes here, so there is no state to wait on (null is the
+      // initial value). A macrotask runs after every pending microtask: the
+      // detection has settled once this act returns.
+      await act(async () => {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
       });
+      expect(mockGetSupportedType).toHaveBeenCalledTimes(1);
+      expect(result.current.supportedType).toBeNull();
       expect(mockDisableLock).not.toHaveBeenCalled();
       expect(mockSetBiometricEnabled).not.toHaveBeenCalled();
     });
