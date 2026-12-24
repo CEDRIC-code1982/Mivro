@@ -14,5 +14,15 @@
     "package": "@grpc/grpc-js",
     "reason": "Pinned to 1.9.x by @firebase/firestore inside the firebase JS SDK that @react-native-firebase lists for non-native platforms. Node-only gRPC transport; Mivro uses the native SDKs and Realtime Database only, no Firestore import in src/ (checked 2026-10-05).",
     "expires": "2027-01-05"
+  },
+  "GHSA-42h4-gpjh-8xhf": {
+    "package": "domutils",
+    "reason": "Pinned to 3.x by css-select 5 inside react-native-svg (15.16.2, the latest, still requires css-select ^5.1.0); fixed only in domutils 4.1.0+. Only the optional react-native-svg/css module (SvgCss) loads css-select; src/ and lucide-react-native never import it (checked 2026-12-24), so the parser never runs in the app.",
+    "expires": "2027-01-05"
+  },
+  "GHSA-67qx-9g9r-35qr": {
+    "package": "domutils",
+    "reason": "Same package and path as GHSA-42h4-gpjh-8xhf; getFeed() (RSS/Atom parsing) is not used by css-select either.",
+    "expires": "2027-01-05"
   }
 }
