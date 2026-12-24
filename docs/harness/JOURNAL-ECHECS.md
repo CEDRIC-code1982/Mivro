@@ -95,6 +95,7 @@
 | J-078 | Build iOS cassé par FirebaseAuth : pods Firebase en bibliothèques      | RÉSOLU  |
 | J-079 | Hint posé sur un enfant de bouton, que le lecteur d'écran ne lit pas   | OUVERT  |
 | J-080 | Test instable : `result.current` lu juste après l'attente d'un mock    | OUVERT  |
+| J-081 | Tests qui attendent la valeur initiale, donc n'attendent rien          | RÉSOLU  |
 
 ---
 
@@ -3690,3 +3691,30 @@ n'a ce défaut.
 `result.current` placée juste après un `waitFor` dont le corps ne lit pas `result.current`. D'ici
 là, la règle est de méthode : on attend l'état qu'on vérifie, pas l'appel qui le précède. Comme pour
 J-060, un rouge du capteur `tests` qui disparaît au relancement est une entrée de ce journal.
+
+## J-081 — Tests qui attendent la valeur initiale, donc n'attendent rien
+
+**Date** : 2026-12-24 · **Statut** : RÉSOLU (`test/renforcer-usebiometriclock`)
+
+**Observé.** Défaut trouvé en relisant `useBiometricLock.test.tsx` pour J-080, et non par le
+harness : `npm run check` était vert, couverture comprise. Deux tests vérifiaient que
+`supportedType` vaut `null` après la détection, alors que `null` est aussi sa valeur initiale :
+
+- « falls back to null when detection rejects » restait vert quand le `catch` de `detect` relançait
+  l'erreur au lieu de se rabattre sur `null` ;
+- « does NOT auto-disable when the lock is not enabled » attendait ce `null` avec `waitFor`, satisfait
+  dès le premier essai. Il voyait bien le retrait de la garde `biometricEnabled`, mais seulement
+  grâce au tour de boucle que la librairie de test ajoute après `waitFor`.
+
+**Cause.** Même famille que J-071 : l'assertion porte sur une valeur que le code testé ne change pas.
+
+**Correctif.** Le premier test active le verrou : se rabattre sur `null` déclenche alors
+l'auto-désactivation, un effet visible que le test attend. Le second n'a aucun effet à attendre ; il
+laisse la détection se terminer (`setImmediate` dans `act`), puis vérifie qu'elle a eu lieu et que
+rien n'a été désactivé. Mutations rejouées : `catch` qui relance, premier test rouge ;
+`biometricEnabled &&` retiré, second test rouge. Le hook n'est pas modifié.
+
+**Réponse.** Pas de capteur : savoir qu'une valeur attendue est aussi la valeur initiale demande de
+lire le hook, ce qu'une règle syntaxique ne fait pas. La charge revient au reviewer, avec la règle de
+J-071 : un test qui vérifie un repli ou une garde doit avoir échoué une fois sans ce repli ou cette
+garde.
