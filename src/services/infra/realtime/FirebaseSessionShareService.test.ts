@@ -311,9 +311,10 @@ describe('FirebaseSessionShareService', () => {
       await expect(service.createSharedSession(validSession, 'guest')).rejects.toMatchObject({
         code: 'network',
       });
+      // A raw Firebase error: full report, no warning level.
       expect(crashReporter.captureException).toHaveBeenCalledWith(
         expect.objectContaining({ code: 'network' }),
-        expect.objectContaining({ tags: { feature: 'share' } }),
+        { tags: { feature: 'share' }, extra: { code: 'network' } },
       );
     });
   });
@@ -474,6 +475,8 @@ describe('FirebaseSessionShareService', () => {
         expect.objectContaining({ code: 'invalid_data' }),
         expect.objectContaining({ tags: { feature: 'share' } }),
       );
+      // [FIXED] Reported by parseSession only, not a second time by the fetch's catch.
+      expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
     });
 
     it('skips member entries that are not objects', async () => {
@@ -569,6 +572,29 @@ describe('FirebaseSessionShareService', () => {
       expect(crashReporter.captureException).toHaveBeenCalledWith(
         expect.objectContaining({ code: 'permission_denied' }),
         expect.objectContaining({ tags: { feature: 'share' } }),
+      );
+    });
+
+    it('still reports invalid data delivered to a subscription, once', async () => {
+      let deliver: ((snapshot: { val: () => unknown }) => void) | undefined;
+      mockOnValue.mockImplementation((_ref, onNext) => {
+        // Captured, then called later: the SDK delivers snapshots asynchronously.
+        deliver = onNext;
+        return jest.fn();
+      });
+      const onUpdate = jest.fn();
+
+      service.subscribeToSharedSession(SESSION_ID, onUpdate);
+      await flushPromises();
+
+      expect(() => deliver?.({ val: () => rawNode({ meta: { createdAt: NOW } }) })).toThrow(
+        expect.objectContaining({ code: 'invalid_data' }),
+      );
+      expect(onUpdate).not.toHaveBeenCalled();
+      expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+      expect(crashReporter.captureException).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'invalid_data' }),
+        { tags: { feature: 'share' }, extra: { code: 'invalid_data' } },
       );
     });
 
@@ -1056,7 +1082,7 @@ describe('FirebaseSessionShareService', () => {
       ['false', false],
       ['null', null],
     ])(
-      'rejects with network and reports once when .info/connected is %s',
+      'rejects with network and reports once, as a warning, when .info/connected is %s',
       async (_label, value) => {
         mockConnected(value);
 
@@ -1065,6 +1091,12 @@ describe('FirebaseSessionShareService', () => {
           code: 'network',
         });
         expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+        // [FIXED] Expected failure: still an event, lowered to the warning level.
+        expect(crashReporter.captureException).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'network' }),
+          { tags: { feature: 'share' }, extra: { code: 'network' }, level: 'warning' },
+        );
+        expect(crashReporter.addBreadcrumb).not.toHaveBeenCalled();
         expect(mockUpdate).not.toHaveBeenCalled();
       },
     );
@@ -1168,9 +1200,31 @@ describe('FirebaseSessionShareService', () => {
         });
         // No remove() → nothing is queued by the SDK for a later reconnection.
         expect(mockRemove).not.toHaveBeenCalled();
-        expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+        // [FIXED] Expected failure: a breadcrumb only, no event.
+        expect(crashReporter.captureException).not.toHaveBeenCalled();
+        expect(crashReporter.addBreadcrumb).toHaveBeenCalledTimes(1);
+        expect(crashReporter.addBreadcrumb).toHaveBeenCalledWith({
+          message: 'Offline, shared session not deleted',
+          category: 'share',
+          level: 'info',
+          data: { code: 'network' },
+        });
       },
     );
+
+    it('still reports a raw Firebase "network" error as an error event, not a warning', async () => {
+      mockRemove.mockRejectedValue(new Error('Client is offline'));
+
+      await expect(service.deleteSharedSession(SESSION_ID)).rejects.toMatchObject({
+        code: 'network',
+      });
+      // Offline, RTDB does not reject: such an error is abnormal and keeps its full report.
+      expect(crashReporter.captureException).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'network' }),
+        { tags: { feature: 'share' }, extra: { code: 'network' } },
+      );
+      expect(crashReporter.addBreadcrumb).not.toHaveBeenCalled();
+    });
 
     // ─── Deadline (fake timers) ─────────────────────────────
     describe('deadline', () => {
@@ -1215,6 +1269,11 @@ describe('FirebaseSessionShareService', () => {
         expect(settled).toBe(true);
         expect(await outcome).toMatchObject({ name: 'SessionShareError', code: 'network' });
         expect(crashReporter.captureException).toHaveBeenCalledTimes(1);
+        // [FIXED] Still reported, lowered to the warning level.
+        expect(crashReporter.captureException).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'network' }),
+          { tags: { feature: 'share' }, extra: { code: 'network' }, level: 'warning' },
+        );
         expect(jest.getTimerCount()).toBe(0);
       });
 

@@ -1330,7 +1330,7 @@ self-test. Ou bien le capteur lance `eslint --no-eslintrc -c .eslintrc.js`.
 
 ## J-040 — Le job `security` est rouge avant même le premier run
 
-**Date** : 2026-09-26 · **Statut** : RÉSOLU le 2026-10-08 — lots 1 et 1 bis mergés (PR #1, #2) ; 4 avis acceptés jusqu'au 2027-01-05
+**Date** : 2026-09-26 · **Statut** : RÉSOLU le 2026-10-08 — lots 1 et 1 bis mergés (PR #1, #2) ; 5 avis acceptés jusqu'au 2027-01-05 (liste au 2026-12-24)
 
 **Observé.** `npm audit --omit=dev --audit-level=high` donne exit 1 : 1 critique (`shell-quote`)
 et 7 hautes (`brace-expansion`, `browserslist`, `image-size`, `js-yaml`, `nanoid`, `undici`, `ws`).
@@ -1394,6 +1394,20 @@ des avis acceptés.
 rebasée et Cédric a refait le verrou. Le stage `push` est entièrement vert (13 capteurs), `audit`
 compris, sans `--no-verify`. Restent les 4 avis acceptés jusqu'au 2027-01-05 : seule la montée de
 React Native en 0.86 ou plus les fermera (TODO, à spécifier).
+
+**2026-12-24.** Entre-temps, le lot 5 (`33a25dd`) a retiré l'avis périmé `braces`
+GHSA-vfj7-8cjw-p6xm : il restait donc 3 avis acceptés, et non 4. Le capteur `audit` a ensuite
+bloqué le push de `fix/sentry-bruit-hors-ligne` sur deux avis hauts publiés le 2026-12-03 contre
+`domutils` 3.2.2, arrivé par `react-native-svg` → `css-select` 5. Le correctif n'existe qu'en
+`domutils` 4.1.0+, et `css-select` 5 impose `domutils` ^3, même avec la dernière version de
+`react-native-svg`. Seul le module optionnel `react-native-svg/css` charge `css-select` : ni `src/`
+ni `lucide-react-native` ne l'importent. Décision de Cédric : accepter les deux avis par
+identifiant (`fa7fdf1`). Les 5 avis acceptés expirent tous le 2027-01-05 :
+
+- `image-size`, GHSA-5p2g-fcmc-qvqq et GHSA-w3rx-r6r6-pgpr : épinglé par metro 0.84 ;
+- `@grpc/grpc-js`, GHSA-m9gg-hp2v-232j : vient du SDK JS Firestore, que Mivro n'importe pas ;
+- `domutils`, GHSA-42h4-gpjh-8xhf et GHSA-67qx-9g9r-35qr : module CSS de `react-native-svg`,
+  jamais chargé.
 
 ## J-041 — check-diff vert sur une base invalide
 

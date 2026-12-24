@@ -1,7 +1,8 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-12-14 (libellé de catégorie au singulier pour un lieu).
+> Dernière mise à jour : 2026-12-14 (échecs `network` attendus du partage : moins de bruit Sentry).
+> Avant : 2026-12-14, libellé de catégorie au singulier pour un lieu.
 > Avant : 2026-12-11, messages de l'écran de création annoncés au lecteur d'écran.
 > Avant : 2026-12-10, bouton « Réessayer » sur l'erreur de recherche POI.
 > Avant : 2026-12-10, garde de la jonction : hors ligne et délai de 15 s.
@@ -11,6 +12,30 @@
 > pods iOS en frameworks statiques pour FirebaseAuth, J-078. Avant : 2026-12-04, finitions de docs
 > obsolètes. Avant : 2026-12-03, index `memberUids`, ADR-019 ; tests des règles RTDB sur
 > l'émulateur, ADR-018 ; correctif `publishLocation`, J-072.
+
+## Échecs `network` attendus du partage (2026-12-14, branche `fix/sentry-bruit-hors-ligne`)
+
+Reste P4 du TODO : chaque refus hors ligne de `FirebaseSessionShareService` (jonction, fin de
+session) partait dans Sentry en événement `error`, comme une vraie panne.
+
+- **Adapter** : sous-classe privée `ExpectedNetworkError` (code `network`, même `name`, non
+  exportée ; port et domaine inchangés), levée par `assertConnected` et par le délai de 15 s de
+  `deleteSharedSession`. `report` la lit : fin de session refusée hors ligne → breadcrumb `share`
+  (niveau `info`), plus d'événement ; jonction refusée hors ligne (`ensureConnected`) et délai
+  dépassé → événement de niveau `warning`. Les erreurs Firebase brutes classées `network` par
+  `mapError` gardent leur événement `error` (hors ligne, RTDB ne rejette pas).
+- **Double report** : `invalid_data` lu par `fetchSharedSession` partait deux fois (dans
+  `parseSession`, puis dans le `catch`, car `mapError` rend une `SessionShareError` telle quelle).
+  `report` garde un `WeakSet` des erreurs déjà reportées. Le chemin `subscribeToSharedSession`
+  garde son report unique.
+- **Hors périmètre** : `FirebaseRealtimeService` ne fabrique aucune erreur `network` ; Overpass et
+  Nominatim, qui envoient aussi le hors ligne en `error`, ont leur item P4. Règle générale ajoutée à
+  `POLICIES.md` (Observabilité).
+- **Tests** : les cas hors ligne et délai vérifient le breadcrumb ou le niveau `warning` ; deux
+  nouveaux cas (erreur Firebase brute « Client is offline » toujours reportée en `error`,
+  `invalid_data` reçu par un abonnement reporté une fois).
+- **Reste à Cédric** : vérifier dans Sentry, après une fin de session hors ligne, qu'un breadcrumb
+  remplace l'événement, et que la jonction refusée hors ligne arrive en `warning`.
 
 ## Libellé de catégorie au singulier (2026-12-14, branche `fix/categorie-singulier`)
 
@@ -1248,7 +1273,7 @@ a18979a  2026-04-30  chore           init RN 0.85.2
 | ---------------------------------- | ---------------------------------------------------------------------- |
 | Fichiers code (`src/`, hors tests) | 124                                                                    |
 | Suites de tests                    | 99                                                                     |
-| Tests (cas) — `npm run check`      | 2060                                                                   |
+| Tests (cas) — `npm run check`      | 2062                                                                   |
 | Entités core                       | 9                                                                      |
 | Ports                              | 10 (+`IAnonymousAuthService`, 2026-11-30)                              |
 | Use cases                          | 9                                                                      |
