@@ -361,8 +361,15 @@ Procédure détaillée : `RUNBOOK.md > Harness`. Décision : ADR-016.
       `cross-spawn` 7.1.2. Rien d'accepté dans `scripts/audit-accepted.json`.
 - [x] ~~Session déverrouillée : retirer de `scripts/audit-accepted.json` l'avis
       `GHSA-vfj7-8cjw-p6xm`~~ → retiré le 2026-11-02 (lot 5) ; verrou refait par Cédric le même jour (`33a25dd`).
-- [ ] ⚠️ À SPÉCIFIER AVEC CÉDRIC : montée React Native 0.85 → 0.86+ (ferme les avis acceptés de
-      J-040, expiration 2027-01-05) — ADR, rebuild natif, reanimated, worklets, maps, firebase.
+- [x] ~~**J-040 lot 7**~~ : le 2026-12-24, les 5 avis acceptés réexaminés avant leur expiration du
+      2027-01-05 (branche `fix/audit-metro-image-size`). metro 0.84.6, par le lockfile seul, ne
+      dépend plus de `image-size` : 2 avis fermés. `@grpc/grpc-js` et `domutils` (3 avis) renouvelés
+      jusqu'au 2027-04-05.
+- [ ] **Avant le 2027-04-05** : réexaminer les 3 avis restants de J-040. Regarder si
+      `@react-native-firebase` impose `@firebase/firestore` 4.21.0+ et si `react-native-svg` accepte
+      un `css-select` qui utilise `domutils` 4.1.0+ ; sinon le pre-push rougit le 2027-04-06.
+- [ ] ⚠️ À SPÉCIFIER AVEC CÉDRIC : montée React Native 0.85 → 0.86+ (ne ferme plus aucun avis de
+      J-040 depuis le lot 7) — ADR, rebuild natif, reanimated, worklets, maps, firebase.
 - [ ] Merger `develop` dans `main`. La protection est posée depuis le 2026-10-26 par le ruleset
       `protect-develop-main` (au lieu de `scripts/setup-branch-protection.sh`) : `main` et `develop`,
       sans bypass, PR requise (0 approbation), checks `battery`, `security`, `harness-guard`, ni

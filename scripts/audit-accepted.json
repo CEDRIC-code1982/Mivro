@@ -1,28 +1,18 @@
 {
   "_comment": "Runtime advisories accepted by name (JOURNAL J-040). Cedric's decision; harness file. Each one: why it cannot reach the shipped app, and an expiry date after which it must be decided again.",
-  "GHSA-5p2g-fcmc-qvqq": {
-    "package": "image-size",
-    "reason": "Pinned to 1.x by metro 0.84 (React Native 0.85); fixed only in 2.0.3+. Metro reads the dimensions of our own assets at bundle time on the developer machine; the parser never runs in the app.",
-    "expires": "2027-01-05"
-  },
-  "GHSA-w3rx-r6r6-pgpr": {
-    "package": "image-size",
-    "reason": "Same package and path as GHSA-5p2g-fcmc-qvqq: metro bundle-time parsing of our own assets, never in the app.",
-    "expires": "2027-01-05"
-  },
   "GHSA-m9gg-hp2v-232j": {
     "package": "@grpc/grpc-js",
-    "reason": "Pinned to 1.9.x by @firebase/firestore inside the firebase JS SDK that @react-native-firebase lists for non-native platforms. Node-only gRPC transport; Mivro uses the native SDKs and Realtime Database only, no Firestore import in src/ (checked 2026-10-05).",
-    "expires": "2027-01-05"
+    "reason": "Pinned to 1.9.x by @firebase/firestore 4.16.0, inside the firebase JS SDK 12.15.0 that our @react-native-firebase 25.0.1 lists for non-native platforms. Upgrading does not help yet: the latest, 27.2.0, lists firebase 13.3.0 (@firebase/firestore 4.20.0, still grpc-js ~1.9.0); fixed only from @firebase/firestore 4.21.0. Node-only gRPC transport; Mivro uses the native SDKs and Realtime Database only, no Firestore import in src/ (checked 2026-12-24).",
+    "expires": "2027-04-05"
   },
   "GHSA-42h4-gpjh-8xhf": {
     "package": "domutils",
     "reason": "Pinned to 3.x by css-select 5 inside react-native-svg (15.16.2, the latest, still requires css-select ^5.1.0); fixed only in domutils 4.1.0+. Only the optional react-native-svg/css module (SvgCss) loads css-select; src/ and lucide-react-native never import it (checked 2026-12-24), so the parser never runs in the app.",
-    "expires": "2027-01-05"
+    "expires": "2027-04-05"
   },
   "GHSA-67qx-9g9r-35qr": {
     "package": "domutils",
     "reason": "Same package and path as GHSA-42h4-gpjh-8xhf; getFeed() (RSS/Atom parsing) is not used by css-select either.",
-    "expires": "2027-01-05"
+    "expires": "2027-04-05"
   }
 }

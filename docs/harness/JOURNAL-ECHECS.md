@@ -1332,7 +1332,7 @@ self-test. Ou bien le capteur lance `eslint --no-eslintrc -c .eslintrc.js`.
 
 ## J-040 — Le job `security` est rouge avant même le premier run
 
-**Date** : 2026-09-26 · **Statut** : RÉSOLU le 2026-10-08 — lots 1 et 1 bis mergés (PR #1, #2) ; 5 avis acceptés jusqu'au 2027-01-05 (liste au 2026-12-24)
+**Date** : 2026-09-26 · **Statut** : RÉSOLU le 2026-10-08 — lots 1 et 1 bis mergés (PR #1, #2) ; 3 avis acceptés jusqu'au 2027-04-05 (liste du lot 7, 2026-12-24)
 
 **Observé.** `npm audit --omit=dev --audit-level=high` donne exit 1 : 1 critique (`shell-quote`)
 et 7 hautes (`brace-expansion`, `browserslist`, `image-size`, `js-yaml`, `nanoid`, `undici`, `ws`).
@@ -1410,6 +1410,26 @@ identifiant (`fa7fdf1`). Les 5 avis acceptés expirent tous le 2027-01-05 :
 - `@grpc/grpc-js`, GHSA-m9gg-hp2v-232j : vient du SDK JS Firestore, que Mivro n'importe pas ;
 - `domutils`, GHSA-42h4-gpjh-8xhf et GHSA-67qx-9g9r-35qr : module CSS de `react-native-svg`,
   jamais chargé.
+
+**2026-12-24, lot 7 (`fix/audit-metro-image-size`).** Les 5 avis réexaminés avant leur expiration :
+deux corrigés, trois renouvelés. Contrairement à ce que disait la clôture du 2026-10-08, la montée
+de React Native n'était pas nécessaire pour `image-size` : metro 0.84.6, dans la plage `^0.84.0`
+déjà déclarée, ne dépend plus de ce paquet. Le lockfile seul change (metro 0.84.3 → 0.84.6, retrait
+de `image-size` et de `queue`) et les deux avis sortent de `scripts/audit-accepted.json`. `npm
+update` ne proposait pas cette montée : les entrées metro du lockfile ont été résolues à nouveau.
+Sur une copie du projet, les bundles release iOS et Android, images comprises, sont identiques à
+l'octet près avant et après.
+
+Les trois autres sont renouvelés jusqu'au 2027-04-05 par décision de Cédric, faute de version
+corrigée atteignable :
+
+- `@grpc/grpc-js` : la version installée de `@react-native-firebase` (25.0.1) impose `firebase`
+  12.15.0, donc `@firebase/firestore` 4.16.0. Monter ne suffirait pas : la dernière (27.2.0) impose
+  `firebase` 13.3.0, donc `@firebase/firestore` 4.20.0, et le correctif n'arrive qu'en 4.21.0 ;
+- `domutils` (deux avis) : situation inchangée depuis l'entrée précédente.
+
+Aucun des trois ne dépend de la version de React Native : ce sont des versions de
+`@react-native-firebase` et de `react-native-svg` qui les fermeront.
 
 ## J-041 — check-diff vert sur une base invalide
 
