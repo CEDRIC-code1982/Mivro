@@ -1,7 +1,8 @@
 # PROGRESS.md — Mivro
 
 > Journal de progression. Mis à jour à la fin de CHAQUE feature (cf. CLAUDE.md > AUTO-MAINTENANCE).
-> Dernière mise à jour : 2026-12-14 (échecs `network` attendus du partage : moins de bruit Sentry).
+> Dernière mise à jour : 2026-12-24 (avis d'audit : metro 0.84.6, 3 avis renouvelés).
+> Avant : 2026-12-14, échecs `network` attendus du partage : moins de bruit Sentry.
 > Avant : 2026-12-14, libellé de catégorie au singulier pour un lieu.
 > Avant : 2026-12-11, messages de l'écran de création annoncés au lecteur d'écran.
 > Avant : 2026-12-10, bouton « Réessayer » sur l'erreur de recherche POI.
@@ -12,6 +13,19 @@
 > pods iOS en frameworks statiques pour FirebaseAuth, J-078. Avant : 2026-12-04, finitions de docs
 > obsolètes. Avant : 2026-12-03, index `memberUids`, ADR-019 ; tests des règles RTDB sur
 > l'émulateur, ADR-018 ; correctif `publishLocation`, J-072.
+
+## Avis d'audit acceptés (2026-12-24, branche `fix/audit-metro-image-size`)
+
+Les 5 avis de `scripts/audit-accepted.json` expiraient le 2027-01-05 ; le pre-push aurait rougi le
+lendemain (J-040, lot 7).
+
+- **Corrigés** : les 2 avis `image-size`. metro passe de 0.84.3 à 0.84.6 par le lockfile seul et ne
+  dépend plus de ce paquet. `package.json` ne change pas. Sur une copie du projet, les bundles
+  release iOS et Android sont identiques à l'octet près avant et après.
+- **Renouvelés jusqu'au 2027-04-05** (décision de Cédric) : `@grpc/grpc-js` et les 2 avis
+  `domutils`. Aucune version corrigée n'est atteignable et ce code n'est jamais chargé par l'app.
+- **Reste à Cédric** : démarrer le serveur Metro (`npm start`) et lancer l'app une fois avec
+  metro 0.84.6 ; le sandbox de l'agent ne peut pas ouvrir de port.
 
 ## Échecs `network` attendus du partage (2026-12-14, branche `fix/sentry-bruit-hors-ligne`)
 
@@ -960,7 +974,7 @@ Le déverrouillage est vérifié en réel. `check:harness` compte 427 assertions
 harness défini par zones produit, comparées sans casse). Le verrou est généré (2026-10-05) et le stage `check` est vert. Les septième et huitième revues
 (J-047 à J-050 : casse des chemins absolus, Read des secrets, options Prettier/ESLint, juge
 `audit`) sont appliquées. Le stage `push` est entièrement vert depuis le 2026-10-08 (J-040 : lots 1 et 1 bis
-mergés, PR #1 et #2) ; 4 avis restent acceptés nommément jusqu'au 2027-01-05. Mise en service : RUNBOOK > « Harness ».
+mergés, PR #1 et #2) ; des avis restent acceptés nommément, avec une date d'expiration (liste à jour : J-040). Mise en service : RUNBOOK > « Harness ».
 
 **2026-11-02, J-022 en partie.** Trois règles des docs deviennent des capteurs `fast` : l'index du
 journal suit ses sections (`docrefs`) ; le RUNBOOK ne prescrit plus un script qu'un document
